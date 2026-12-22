@@ -79,10 +79,27 @@ RL environments in real labs and academia (DeepMind, NVIDIA, ETH Zurich, Amazon 
 
 With current limitations we can't do Gate 3 yet (we don't have a physical YAM arm), so we explicitly do not claim real-world transfer.
 
-As of Dec 22 11pm, we completed **Gate 1** on our `put_the_plastic_bottles_in_the_bin` prototype (verified ABC-130K schema and 8-episode public slice, calibrated the 7-parameter YAM actuator model $\theta^*$ on 4 real train episodes cutting held-out arm RMSE by 38.2% to `1.42°` and phase lag to `0 ms`, built `ABCBottlesEnv` with Bucket 1 + Bucket 2 starter Domain Randomization, verified `3.0 mm` resting bottle stability, and verified scripted grasp-lift-drop predicate checks), and are now running **Gate 2** experiments to test:
-- Zero-action and uniform-random floor checks (~0% success) vs. scripted oracle ceiling (100% success),
-- Multi-seed **PPO** and **SAC** trainability on Stage-1 single-bottle binning (`randomize=False` first, then staged DR `randomize=True`), logging decoupled binary success (`bottle_in_bin`), pinch/lift rates, and `rliable`-style IQM + 95% bootstrap CIs, and
-- Automated **anti-exploit & solver-sensitivity audits** on the trained policies (max contact interpenetration depth, action Nyquist PSD chatter, actuator torque saturation, `dt/2` + integrator perturbation checks, and low-friction negative-control sensitivity).
+As of Dec 22 11pm, we completed **Gate 1** (including bidirectional cross-task & 6-fold LOEO SysID generalization) and ran our first **Gate 2** RL + anti-exploit suite on `put_the_plastic_bottles_in_the_bin`:
+
+### Gate 1 Out-of-Sample & Cross-Task SysID Generalization (`scripts/validate_unseen_real_episodes.py`)
+- **6-Fold Leave-One-Episode-Out CV** (all 6 real episodes held out in turn): **6/6 folds improved** over baseline XML (`-27.8%` full-scene arm RMSE to `1.46°`, **`-54.4%` contact-free** to `0.87°`, and `0.0 ms` phase lag on all 6 folds).
+- **Bidirectional Cross-Task Zero-Shot (`put ↔ throw`):** Wrist stiffness `kp_wrist` stayed within `8.22–8.24` (`0.27%` spread across disjoint tasks). Parameters fit *only* on slow placement (`put`) slashed unseen ballistic throwing error (`>=1.5 rad/s`) by **`-48.7%`** (within `0.006°` of the in-domain throwing oracle), and parameters fit *only* on throwing slashed unseen placement error by **`-37.7%`** (`-50.2%` contact-free).
+
+### Gate 2 Results: Bracketing, Multi-Seed PPO/SAC, & Anti-Exploit Audit (`scripts/run_gate2_rl_eval.py`)
+1. **Critical Physics Bug Caught & Fixed by Gate 2:** Running DR rollouts caught a MuJoCo bug in `ABCBottlesEnv._apply_randomization()`—scaling `model.body_mass`/`body_inertia` without calling `mujoco.mj_setConst()` left `body_invweight0` stale, causing **7/20 (35%) DR episodes** to diverge with `QACC/QVEL` NaN blowups. Fixing `mj_setConst()` upstream in `env/abc_bottles_env.py` eliminated instability (`0/20`) and restored DR Oracle success from `60% → 95%`.
+2. **Floor vs. Ceiling Bracketing (20 eps each, identical 7D action space):**
+   - Zero-action floor: **`0.0%`** binary `released_success` (return `0.74`).
+   - Uniform-random floor: **`0.0%`** binary `released_success` (return `-5.92`).
+   - Jacobian-IK Oracle ceiling: **`100.0%`** nominal (`randomize=False`, return `25.65`) and **`95.0%`** under Bucket 1+2 DR (`randomize=True`, return `23.87`).
+3. **Multi-Seed RL Trainability (`rliable` IQM + 95% bootstrap CI, Stage-1 single bottle, `randomize=False`):**
+   - **PPO (3 seeds × 150k steps):** Shaped return climbed `0.74 → 7.58 [4.45, 11.27]` IQM and hit **`100%` bilateral pinching** (and `100%` lifting to `7.7 cm` on seed 0), **yet binary `released_success` stayed `0.0% [0.0, 0.0]`**—trapped in a classic dense-reward grasp-and-hold local optimum without clearing the `0.943 m` bin rim.
+   - **SAC (3 seeds × 60k steps):** Reached only `1.42 [1.03, 2.47]` IQM return (`0.0%` pinch / `0.0%` binary success) within 60k off-policy steps.
+4. **Automated Anti-Exploit & Solver-Sensitivity Audit (10 eps each):**
+   - **Genuine exploit caught:** Best PPO drove `left_lf_rot` into the rigid table plane (`14.7%` of steps `>5 mm` penetration, `14.7%` of steps saturating actuator torque to `100%`), whereas the IK Oracle had `0.8%` `>5 mm` penetration and `0.0%` torque saturation. Nyquist action chatter stayed clean (`<0.8%`) across all policies.
+   - **Solver invariance & negative controls passed:** IK Oracle held **`100.0%`** success under both `dt/2` (`1/1200 s`) and `RK4` integration, and dropped cleanly to **`0.0%`** under both negative controls (`μ=0.08` low friction and `+5 steps` extra delay).
+
+**Takeaway & Immediate Next Fixes:** Gate 2 did its exact job—catching both a real MuJoCo `mj_setConst` DR crash and PPO's table-bracing / grasp-hold local optimum *before* scaling compute or touching hardware. Next steps before scaling to all 5 environments for `git pull`: (a) add a table-contact/torque penalty + task-space/demo-warm-started RL (RLPD/BC-SAC) so RL reaches `>80%` binary `released_success`, and (b) wrap all 5 rigid-body tasks behind one unified verified registry (`scripts/verify_all_envs.py`).
+
 
 
 
