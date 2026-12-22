@@ -1,0 +1,41 @@
+{
+  "task_name": "sort_nuts_and_bolts",
+  "algo": "ppo",
+  "seed_episodes": 40,
+  "seed_stats": {
+    "seed_episodes": 40,
+    "bc_transitions": 9539,
+    "teacher_sr": 0.225,
+    "teacher_prog": 0.66,
+    "bc_mse_loss": 0.0055,
+    "seed_wall_time_s": 152.5
+  },
+  "total_timesteps": 81920,
+  "train_wall_time_s": 591.7,
+  "step0_eval": {
+    "timesteps": 0,
+    "elapsed_s": 36.6,
+    "strict_success_rate": 0.2,
+    "mean_max_progress": 0.6,
+    "mean_eval_reward": 64.13,
+    "mean_success_steps": 217.5
+  },
+  "best_online_eval": {
+    "timesteps": 32768,
+    "elapsed_s": 246.2,
+    "strict_success_rate": 0.2,
+    "mean_max_progress": 0.7,
+    "mean_eval_reward": 71.02,
+    "mean_success_steps": 228.0
+  },
+  "best_eval": {
+    "timesteps": 32768,
+    "elapsed_s": 246.2,
+    "strict_success_rate": 0.2,
+    "mean_max_progress": 0.7,
+    "mean_eval_reward": 71.02,
+    "mean_success_steps": 228.0
+  },
+  "checkpoint_dir": "/Users/jack/.gemini/antigravity/scratch/abc-sim-rl/checkpoints/sort_nuts_and_bolts",
+  "curve_path": "/Users/jack/.gemini/antigravity/scratch/abc-sim-rl/outputs/learning_curves/sort_nuts_and_bolts.json"
+}
