@@ -383,7 +383,7 @@ def evaluate_policy_episodes(
             ep_ret += float(r)
             last_info = info
             for k, v in info["reward_components"].items():
-                comp_sums[k] += float(v)
+                comp_sums[k] = comp_sums.get(k, 0.0) + float(v)
 
             if np.any(~np.isfinite(env.data.qvel)) or float(
                 np.max(np.abs(env.data.qvel))
