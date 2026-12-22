@@ -27,6 +27,7 @@ __pycache__/
 *.zip
 *.pt
 *.pth
+results/gate3_overnight/checkpoints/
 
 # Auto-fetched third-party task object meshes (downloaded on demand via scripts/download_assets.py)
 assets/task_bins/
