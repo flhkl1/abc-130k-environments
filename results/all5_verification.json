@@ -1,0 +1,543 @@
+{
+  "all_passed": true,
+  "num_passed": 5,
+  "num_total": 5,
+  "metadata": {
+    "timestamp_utc": "2026-12-22T15:20:21.105319+00:00",
+    "python": "3.12.13",
+    "platform": "macOS-26.5.2-arm64-arm-64bit",
+    "mujoco": "4.2.0",
+    "gymnasium": "1.4.0",
+    "numpy": "2.5.5",
+    "dr_seeds": 20,
+    "hold_seconds": 2.0,
+    "benchmark_steps": 300,
+    "overview_plot": "results/all5_scenes_overview.png"
+  },
+  "tasks": [
+    {
+      "task_name": "put_the_plastic_bottles_in_the_bin",
+      "passed": true,
+      "error": null,
+      "physics_calibration": {
+        "passed": true,
+        "physics_dt": 0.0016666666666666668,
+        "control_decimation": 20,
+        "control_hz": 30.0,
+        "compiled_max_arm_gravcomp": 0.9443376493945956,
+        "issues": []
+      },
+      "gym_check_env": {
+        "passed": true,
+        "num_warnings": 13,
+        "warnings": [
+          "UserWarning: \u001b[33mWARN: For Box action spaces, we recommend using a symmetric and normalized space (range=[-1, 1] or [0, 1]). See https://stable-baselines3.readthedocs.io/en/master/guide/rl_tips.html for more information.\u001b[0m",
+          "UserWarning: \u001b[33mWARN: A Box observation space minimum value is -infinity. This is probably too low.\u001b[0m",
+          "UserWarning: \u001b[33mWARN: A Box observation space maximum value is infinity. This is probably too high.\u001b[0m",
+          "UserWarning: \u001b[33mWARN: A Box observation space minimum value is -infinity. This is probably too low.\u001b[0m",
+          "UserWarning: \u001b[33mWARN: A Box observation space maximum value is infinity. This is probably too high.\u001b[0m",
+          "UserWarning: \u001b[33mWARN: A Box observation space minimum value is -infinity. This is probably too low.\u001b[0m",
+          "UserWarning: \u001b[33mWARN: A Box observation space maximum value is infinity. This is probably too high.\u001b[0m",
+          "UserWarning: \u001b[33mWARN: A Box observation space minimum value is -infinity. This is probably too low.\u001b[0m",
+          "UserWarning: \u001b[33mWARN: A Box observation space maximum value is infinity. This is probably too high.\u001b[0m",
+          "UserWarning: \u001b[33mWARN: A Box observation space minimum value is -infinity. This is probably too low.\u001b[0m"
+        ],
+        "error": null
+      },
+      "determinism": {
+        "passed": true,
+        "seed": 42,
+        "steps": 20,
+        "max_diff": 0.0,
+        "max_obs_diff": 0.0,
+        "max_qpos_diff": 0.0,
+        "max_reward_diff": 0.0
+      },
+      "resting_stability": {
+        "passed": true,
+        "hold_seconds": 2.0,
+        "steps": 60,
+        "num_free_bodies": 5,
+        "any_nonfinite": false,
+        "max_drift_mm": 7.950951831301017,
+        "worst_body": "bin_container",
+        "limit_mm": 10.0,
+        "per_body_max_drift_mm": {
+          "bottle_1": 3.1517,
+          "bottle_2": 3.1517,
+          "bottle_3": 3.1517,
+          "bottle_4": 3.1517,
+          "bin_container": 7.951
+        }
+      },
+      "floor_sanity": {
+        "passed": true,
+        "zero_hold": {
+          "episodes": 5,
+          "steps_per_episode": 50,
+          "success_count": 0,
+          "success_rate": 0.0,
+          "nan_episodes": 0,
+          "max_progress": 0.0
+        },
+        "uniform_random": {
+          "episodes": 5,
+          "steps_per_episode": 50,
+          "success_count": 0,
+          "success_rate": 0.0,
+          "nan_episodes": 0,
+          "max_progress": 0.0
+        }
+      },
+      "predicate_self_test": {
+        "passed": true,
+        "num_passed": 6,
+        "num_total": 6,
+        "failed_tests": [],
+        "results": {
+          "reset_is_false": true,
+          "partial_placement_progress": true,
+          "all_placed_is_true": true,
+          "near_miss_above_rim_is_false": true,
+          "near_miss_outside_wall_is_false": true,
+          "tipped_bin_is_false": true
+        }
+      },
+      "dr_stability": {
+        "passed": true,
+        "n_seeds": 20,
+        "steps_per_seed": 40,
+        "blowups": 0,
+        "blowup_seeds": []
+      },
+      "throughput": {
+        "steps": 300,
+        "elapsed_sec": 0.14811179088428617,
+        "steps_per_sec": 2025.4970803396607,
+        "realtime_factor": 67.51656934465535
+      },
+      "wall_time_sec": 1.126
+    },
+    {
+      "task_name": "sort_the_legos_into_containers_by_color",
+      "passed": true,
+      "error": null,
+      "physics_calibration": {
+        "passed": true,
+        "physics_dt": 0.0016666666666666668,
+        "control_decimation": 20,
+        "control_hz": 30.0,
+        "compiled_max_arm_gravcomp": 0.9443376493945956,
+        "issues": []
+      },
+      "gym_check_env": {
+        "passed": true,
+        "num_warnings": 13,
+        "warnings": [
+          "UserWarning: \u001b[33mWARN: For Box action spaces, we recommend using a symmetric and normalized space (range=[-1, 1] or [0, 1]). See https://stable-baselines3.readthedocs.io/en/master/guide/rl_tips.html for more information.\u001b[0m",
+          "UserWarning: \u001b[33mWARN: A Box observation space minimum value is -infinity. This is probably too low.\u001b[0m",
+          "UserWarning: \u001b[33mWARN: A Box observation space maximum value is infinity. This is probably too high.\u001b[0m",
+          "UserWarning: \u001b[33mWARN: A Box observation space minimum value is -infinity. This is probably too low.\u001b[0m",
+          "UserWarning: \u001b[33mWARN: A Box observation space maximum value is infinity. This is probably too high.\u001b[0m",
+          "UserWarning: \u001b[33mWARN: A Box observation space minimum value is -infinity. This is probably too low.\u001b[0m",
+          "UserWarning: \u001b[33mWARN: A Box observation space maximum value is infinity. This is probably too high.\u001b[0m",
+          "UserWarning: \u001b[33mWARN: A Box observation space minimum value is -infinity. This is probably too low.\u001b[0m",
+          "UserWarning: \u001b[33mWARN: A Box observation space maximum value is infinity. This is probably too high.\u001b[0m",
+          "UserWarning: \u001b[33mWARN: A Box observation space minimum value is -infinity. This is probably too low.\u001b[0m"
+        ],
+        "error": null
+      },
+      "determinism": {
+        "passed": true,
+        "seed": 42,
+        "steps": 20,
+        "max_diff": 0.0,
+        "max_obs_diff": 0.0,
+        "max_qpos_diff": 0.0,
+        "max_reward_diff": 0.0
+      },
+      "resting_stability": {
+        "passed": true,
+        "hold_seconds": 2.0,
+        "steps": 60,
+        "num_free_bodies": 12,
+        "any_nonfinite": false,
+        "max_drift_mm": 0.4085712650341936,
+        "worst_body": "blue_lego_sorting_bin",
+        "limit_mm": 10.0,
+        "per_body_max_drift_mm": {
+          "red_lego_sorting_bin": 0.4086,
+          "yellow_lego_sorting_bin": 0.4086,
+          "blue_lego_sorting_bin": 0.4086,
+          "red_lego_1": 0.0107,
+          "red_lego_2": 0.0107,
+          "red_lego_3": 0.0107,
+          "yellow_lego_1": 0.0107,
+          "yellow_lego_2": 0.0107,
+          "yellow_lego_3": 0.0107,
+          "blue_lego_1": 0.0107,
+          "blue_lego_2": 0.0107,
+          "blue_lego_3": 0.0107
+        }
+      },
+      "floor_sanity": {
+        "passed": true,
+        "zero_hold": {
+          "episodes": 5,
+          "steps_per_episode": 50,
+          "success_count": 0,
+          "success_rate": 0.0,
+          "nan_episodes": 0,
+          "max_progress": 0.0
+        },
+        "uniform_random": {
+          "episodes": 5,
+          "steps_per_episode": 50,
+          "success_count": 0,
+          "success_rate": 0.0,
+          "nan_episodes": 0,
+          "max_progress": 0.0
+        }
+      },
+      "predicate_self_test": {
+        "passed": true,
+        "num_passed": 6,
+        "num_total": 6,
+        "failed_tests": [],
+        "results": {
+          "reset_is_false": true,
+          "wrong_color_bin_is_false": true,
+          "partial_sort_progress": true,
+          "all_sorted_is_true": true,
+          "hovering_above_bin_is_false": true,
+          "tipped_bin_is_false": true
+        }
+      },
+      "dr_stability": {
+        "passed": true,
+        "n_seeds": 20,
+        "steps_per_seed": 40,
+        "blowups": 0,
+        "blowup_seeds": []
+      },
+      "throughput": {
+        "steps": 300,
+        "elapsed_sec": 0.3514036668930203,
+        "steps_per_sec": 853.7190367206118,
+        "realtime_factor": 28.457301224020394
+      },
+      "wall_time_sec": 2.372
+    },
+    {
+      "task_name": "load_the_plates_into_the_dish_rack",
+      "passed": true,
+      "error": null,
+      "physics_calibration": {
+        "passed": true,
+        "physics_dt": 0.0016666666666666668,
+        "control_decimation": 20,
+        "control_hz": 30.0,
+        "compiled_max_arm_gravcomp": 0.9443376493945956,
+        "issues": []
+      },
+      "gym_check_env": {
+        "passed": true,
+        "num_warnings": 13,
+        "warnings": [
+          "UserWarning: \u001b[33mWARN: For Box action spaces, we recommend using a symmetric and normalized space (range=[-1, 1] or [0, 1]). See https://stable-baselines3.readthedocs.io/en/master/guide/rl_tips.html for more information.\u001b[0m",
+          "UserWarning: \u001b[33mWARN: A Box observation space minimum value is -infinity. This is probably too low.\u001b[0m",
+          "UserWarning: \u001b[33mWARN: A Box observation space maximum value is infinity. This is probably too high.\u001b[0m",
+          "UserWarning: \u001b[33mWARN: A Box observation space minimum value is -infinity. This is probably too low.\u001b[0m",
+          "UserWarning: \u001b[33mWARN: A Box observation space maximum value is infinity. This is probably too high.\u001b[0m",
+          "UserWarning: \u001b[33mWARN: A Box observation space minimum value is -infinity. This is probably too low.\u001b[0m",
+          "UserWarning: \u001b[33mWARN: A Box observation space maximum value is infinity. This is probably too high.\u001b[0m",
+          "UserWarning: \u001b[33mWARN: A Box observation space minimum value is -infinity. This is probably too low.\u001b[0m",
+          "UserWarning: \u001b[33mWARN: A Box observation space maximum value is infinity. This is probably too high.\u001b[0m",
+          "UserWarning: \u001b[33mWARN: A Box observation space minimum value is -infinity. This is probably too low.\u001b[0m"
+        ],
+        "error": null
+      },
+      "determinism": {
+        "passed": true,
+        "seed": 42,
+        "steps": 20,
+        "max_diff": 0.0,
+        "max_obs_diff": 0.0,
+        "max_qpos_diff": 0.0,
+        "max_reward_diff": 0.0
+      },
+      "resting_stability": {
+        "passed": true,
+        "hold_seconds": 2.0,
+        "steps": 60,
+        "num_free_bodies": 4,
+        "any_nonfinite": false,
+        "max_drift_mm": 0.07746657514673405,
+        "worst_body": "dishrack",
+        "limit_mm": 10.0,
+        "per_body_max_drift_mm": {
+          "dishrack": 0.0775,
+          "plate": 0.0005,
+          "plate_1": 0.0005,
+          "plate_2": 0.0005
+        }
+      },
+      "floor_sanity": {
+        "passed": true,
+        "zero_hold": {
+          "episodes": 5,
+          "steps_per_episode": 50,
+          "success_count": 0,
+          "success_rate": 0.0,
+          "nan_episodes": 0,
+          "max_progress": 0.0
+        },
+        "uniform_random": {
+          "episodes": 5,
+          "steps_per_episode": 50,
+          "success_count": 0,
+          "success_rate": 0.0,
+          "nan_episodes": 0,
+          "max_progress": 0.0
+        }
+      },
+      "predicate_self_test": {
+        "passed": true,
+        "num_passed": 6,
+        "num_total": 6,
+        "failed_tests": [],
+        "results": {
+          "reset_is_false": true,
+          "flat_in_rack_is_false": true,
+          "upright_outside_rack_is_false": true,
+          "hovering_above_rack_is_false": true,
+          "partial_loaded_progress": true,
+          "all_loaded_upright_stable_is_true": true
+        }
+      },
+      "dr_stability": {
+        "passed": true,
+        "n_seeds": 20,
+        "steps_per_seed": 40,
+        "blowups": 0,
+        "blowup_seeds": []
+      },
+      "throughput": {
+        "steps": 300,
+        "elapsed_sec": 0.14887799997814,
+        "steps_per_sec": 2015.0727444219394,
+        "realtime_factor": 67.16909148073131
+      },
+      "wall_time_sec": 0.989
+    },
+    {
+      "task_name": "turn_the_mug_right_side_up",
+      "passed": true,
+      "error": null,
+      "physics_calibration": {
+        "passed": true,
+        "physics_dt": 0.0016666666666666668,
+        "control_decimation": 20,
+        "control_hz": 30.0,
+        "compiled_max_arm_gravcomp": 0.9443376493945956,
+        "issues": []
+      },
+      "gym_check_env": {
+        "passed": true,
+        "num_warnings": 13,
+        "warnings": [
+          "UserWarning: \u001b[33mWARN: For Box action spaces, we recommend using a symmetric and normalized space (range=[-1, 1] or [0, 1]). See https://stable-baselines3.readthedocs.io/en/master/guide/rl_tips.html for more information.\u001b[0m",
+          "UserWarning: \u001b[33mWARN: A Box observation space minimum value is -infinity. This is probably too low.\u001b[0m",
+          "UserWarning: \u001b[33mWARN: A Box observation space maximum value is infinity. This is probably too high.\u001b[0m",
+          "UserWarning: \u001b[33mWARN: A Box observation space minimum value is -infinity. This is probably too low.\u001b[0m",
+          "UserWarning: \u001b[33mWARN: A Box observation space maximum value is infinity. This is probably too high.\u001b[0m",
+          "UserWarning: \u001b[33mWARN: A Box observation space minimum value is -infinity. This is probably too low.\u001b[0m",
+          "UserWarning: \u001b[33mWARN: A Box observation space maximum value is infinity. This is probably too high.\u001b[0m",
+          "UserWarning: \u001b[33mWARN: A Box observation space minimum value is -infinity. This is probably too low.\u001b[0m",
+          "UserWarning: \u001b[33mWARN: A Box observation space maximum value is infinity. This is probably too high.\u001b[0m",
+          "UserWarning: \u001b[33mWARN: A Box observation space minimum value is -infinity. This is probably too low.\u001b[0m"
+        ],
+        "error": null
+      },
+      "determinism": {
+        "passed": true,
+        "seed": 42,
+        "steps": 20,
+        "max_diff": 0.0,
+        "max_obs_diff": 0.0,
+        "max_qpos_diff": 0.0,
+        "max_reward_diff": 0.0
+      },
+      "resting_stability": {
+        "passed": true,
+        "hold_seconds": 2.0,
+        "steps": 60,
+        "num_free_bodies": 4,
+        "any_nonfinite": false,
+        "max_drift_mm": 0.15030718133987733,
+        "worst_body": "mug_4",
+        "limit_mm": 10.0,
+        "per_body_max_drift_mm": {
+          "mug_1": 0.0607,
+          "mug_2": 0.0032,
+          "mug_3": 0.0043,
+          "mug_4": 0.1503
+        }
+      },
+      "floor_sanity": {
+        "passed": true,
+        "zero_hold": {
+          "episodes": 5,
+          "steps_per_episode": 50,
+          "success_count": 0,
+          "success_rate": 0.0,
+          "nan_episodes": 0,
+          "max_progress": 0.0
+        },
+        "uniform_random": {
+          "episodes": 5,
+          "steps_per_episode": 50,
+          "success_count": 0,
+          "success_rate": 0.0,
+          "nan_episodes": 0,
+          "max_progress": 0.25
+        }
+      },
+      "predicate_self_test": {
+        "passed": true,
+        "num_passed": 5,
+        "num_total": 5,
+        "failed_tests": [],
+        "results": {
+          "reset_is_false": true,
+          "tilted_45deg_is_false": true,
+          "upright_midair_is_false": true,
+          "partial_flipped_progress": true,
+          "all_upright_at_rest_is_true": true
+        }
+      },
+      "dr_stability": {
+        "passed": true,
+        "n_seeds": 20,
+        "steps_per_seed": 40,
+        "blowups": 0,
+        "blowup_seeds": []
+      },
+      "throughput": {
+        "steps": 300,
+        "elapsed_sec": 0.685867833904922,
+        "steps_per_sec": 437.4020549877359,
+        "realtime_factor": 14.580068499591196
+      },
+      "wall_time_sec": 3.885
+    },
+    {
+      "task_name": "sweep_away_the_paper_scraps_from_the_table",
+      "passed": true,
+      "error": null,
+      "physics_calibration": {
+        "passed": true,
+        "physics_dt": 0.0016666666666666668,
+        "control_decimation": 20,
+        "control_hz": 30.0,
+        "compiled_max_arm_gravcomp": 0.9443376493945956,
+        "issues": []
+      },
+      "gym_check_env": {
+        "passed": true,
+        "num_warnings": 17,
+        "warnings": [
+          "UserWarning: \u001b[33mWARN: For Box action spaces, we recommend using a symmetric and normalized space (range=[-1, 1] or [0, 1]). See https://stable-baselines3.readthedocs.io/en/master/guide/rl_tips.html for more information.\u001b[0m",
+          "UserWarning: \u001b[33mWARN: A Box observation space minimum value is -infinity. This is probably too low.\u001b[0m",
+          "UserWarning: \u001b[33mWARN: A Box observation space maximum value is infinity. This is probably too high.\u001b[0m",
+          "UserWarning: \u001b[33mWARN: A Box observation space minimum value is -infinity. This is probably too low.\u001b[0m",
+          "UserWarning: \u001b[33mWARN: A Box observation space maximum value is infinity. This is probably too high.\u001b[0m",
+          "UserWarning: \u001b[33mWARN: A Box observation space minimum value is -infinity. This is probably too low.\u001b[0m",
+          "UserWarning: \u001b[33mWARN: A Box observation space maximum value is infinity. This is probably too high.\u001b[0m",
+          "UserWarning: \u001b[33mWARN: A Box observation space minimum value is -infinity. This is probably too low.\u001b[0m",
+          "UserWarning: \u001b[33mWARN: A Box observation space maximum value is infinity. This is probably too high.\u001b[0m",
+          "UserWarning: \u001b[33mWARN: A Box observation space minimum value is -infinity. This is probably too low.\u001b[0m"
+        ],
+        "error": null
+      },
+      "determinism": {
+        "passed": true,
+        "seed": 42,
+        "steps": 20,
+        "max_diff": 0.0,
+        "max_obs_diff": 0.0,
+        "max_qpos_diff": 0.0,
+        "max_reward_diff": 0.0
+      },
+      "resting_stability": {
+        "passed": true,
+        "hold_seconds": 2.0,
+        "steps": 60,
+        "num_free_bodies": 10,
+        "any_nonfinite": false,
+        "max_drift_mm": 0.025324742774992203,
+        "worst_body": "trash_1",
+        "limit_mm": 10.0,
+        "per_body_max_drift_mm": {
+          "brush": 0.0095,
+          "bin_container": 0.0103,
+          "dustpan": 0.0201,
+          "trash_1": 0.0253,
+          "trash_2": 0.0253,
+          "trash_3": 0.0253,
+          "trash_4": 0.0253,
+          "trash_5": 0.0253,
+          "trash_6": 0.0253,
+          "trash_7": 0.0253
+        }
+      },
+      "floor_sanity": {
+        "passed": true,
+        "zero_hold": {
+          "episodes": 5,
+          "steps_per_episode": 50,
+          "success_count": 0,
+          "success_rate": 0.0,
+          "nan_episodes": 0,
+          "max_progress": 0.0
+        },
+        "uniform_random": {
+          "episodes": 5,
+          "steps_per_episode": 50,
+          "success_count": 0,
+          "success_rate": 0.0,
+          "nan_episodes": 0,
+          "max_progress": 0.0
+        }
+      },
+      "predicate_self_test": {
+        "passed": true,
+        "num_passed": 6,
+        "num_total": 6,
+        "failed_tests": [],
+        "results": {
+          "reset_is_false": true,
+          "partial_swept_progress": true,
+          "all_in_bin_is_true": true,
+          "hovering_above_rim_is_false": true,
+          "outside_bin_wall_is_false": true,
+          "tipped_bin_is_false": true
+        }
+      },
+      "dr_stability": {
+        "passed": true,
+        "n_seeds": 20,
+        "steps_per_seed": 40,
+        "blowups": 0,
+        "blowup_seeds": []
+      },
+      "throughput": {
+        "steps": 300,
+        "elapsed_sec": 0.34718295792117715,
+        "steps_per_sec": 864.0977131951006,
+        "realtime_factor": 28.803257106503352
+      },
+      "wall_time_sec": 2.322
+    }
+  ]
+}
