@@ -1,0 +1,210 @@
+{
+  "put_plastic_bottles_in_bin": {
+    "task_name": "put_plastic_bottles_in_bin",
+    "algo": "ppo",
+    "seed_episodes": 40,
+    "seed_stats": {
+      "seed_episodes": 40,
+      "total_transitions": 6526,
+      "bc_transitions": 5866,
+      "teacher_sr": 0.55,
+      "teacher_prog": 0.738,
+      "bc_mse_loss": 0.00331,
+      "seed_wall_time_s": 27.3
+    },
+    "total_timesteps": 98304,
+    "train_wall_time_s": 147.0,
+    "step0_eval": {
+      "timesteps": 0,
+      "elapsed_s": 5.9,
+      "strict_success_rate": 0.7,
+      "mean_max_progress": 0.8,
+      "mean_eval_reward": 99.4,
+      "mean_success_steps": 109.3
+    },
+    "best_online_eval": {
+      "timesteps": 49152,
+      "elapsed_s": 79.6,
+      "strict_success_rate": 0.9,
+      "mean_max_progress": 0.9,
+      "mean_eval_reward": 106.74,
+      "mean_success_steps": 123.7
+    },
+    "best_eval": {
+      "timesteps": 49152,
+      "elapsed_s": 79.6,
+      "strict_success_rate": 0.9,
+      "mean_max_progress": 0.9,
+      "mean_eval_reward": 106.74,
+      "mean_success_steps": 123.7
+    },
+    "checkpoint_dir": "/Users/jack/.gemini/antigravity/scratch/abc-sim-rl/checkpoints/put_plastic_bottles_in_bin",
+    "curve_path": "/Users/jack/.gemini/antigravity/scratch/abc-sim-rl/outputs/learning_curves/put_plastic_bottles_in_bin.json"
+  },
+  "turn_mug_right_side_up": {
+    "task_name": "turn_mug_right_side_up",
+    "algo": "ppo",
+    "seed_episodes": 40,
+    "seed_stats": {
+      "seed_episodes": 40,
+      "total_transitions": 5385,
+      "bc_transitions": 2305,
+      "teacher_sr": 0.65,
+      "teacher_prog": 0.65,
+      "bc_mse_loss": 0.01524,
+      "seed_wall_time_s": 15.4
+    },
+    "total_timesteps": 98304,
+    "train_wall_time_s": 126.9,
+    "step0_eval": {
+      "timesteps": 0,
+      "elapsed_s": 5.7,
+      "strict_success_rate": 0.2,
+      "mean_max_progress": 0.2,
+      "mean_eval_reward": 83.7,
+      "mean_success_steps": 181.5
+    },
+    "best_online_eval": {
+      "timesteps": 98304,
+      "elapsed_s": 123.4,
+      "strict_success_rate": 0.4,
+      "mean_max_progress": 0.4,
+      "mean_eval_reward": 97.76,
+      "mean_success_steps": 100.5
+    },
+    "best_eval": {
+      "timesteps": 98304,
+      "elapsed_s": 123.4,
+      "strict_success_rate": 0.4,
+      "mean_max_progress": 0.4,
+      "mean_eval_reward": 97.76,
+      "mean_success_steps": 100.5
+    },
+    "checkpoint_dir": "/Users/jack/.gemini/antigravity/scratch/abc-sim-rl/checkpoints/turn_mug_right_side_up",
+    "curve_path": "/Users/jack/.gemini/antigravity/scratch/abc-sim-rl/outputs/learning_curves/turn_mug_right_side_up.json"
+  },
+  "sort_lego_blocks": {
+    "task_name": "sort_lego_blocks",
+    "algo": "ppo",
+    "seed_episodes": 40,
+    "seed_stats": {
+      "seed_episodes": 40,
+      "total_transitions": 9887,
+      "bc_transitions": 9367,
+      "teacher_sr": 0.1,
+      "teacher_prog": 0.525,
+      "bc_mse_loss": 0.00477,
+      "seed_wall_time_s": 70.1
+    },
+    "total_timesteps": 98304,
+    "train_wall_time_s": 279.3,
+    "step0_eval": {
+      "timesteps": 0,
+      "elapsed_s": 14.0,
+      "strict_success_rate": 0.2,
+      "mean_max_progress": 0.4667,
+      "mean_eval_reward": 62.25,
+      "mean_success_steps": 135.5
+    },
+    "best_online_eval": {
+      "timesteps": 81920,
+      "elapsed_s": 230.0,
+      "strict_success_rate": 0.3,
+      "mean_max_progress": 0.5667,
+      "mean_eval_reward": 69.57,
+      "mean_success_steps": 153.7
+    },
+    "best_eval": {
+      "timesteps": 81920,
+      "elapsed_s": 230.0,
+      "strict_success_rate": 0.3,
+      "mean_max_progress": 0.5667,
+      "mean_eval_reward": 69.57,
+      "mean_success_steps": 153.7
+    },
+    "checkpoint_dir": "/Users/jack/.gemini/antigravity/scratch/abc-sim-rl/checkpoints/sort_lego_blocks",
+    "curve_path": "/Users/jack/.gemini/antigravity/scratch/abc-sim-rl/outputs/learning_curves/sort_lego_blocks.json"
+  },
+  "sort_nuts_and_bolts": {
+    "task_name": "sort_nuts_and_bolts",
+    "algo": "ppo",
+    "seed_episodes": 40,
+    "seed_stats": {
+      "seed_episodes": 40,
+      "bc_transitions": 9539,
+      "teacher_sr": 0.225,
+      "teacher_prog": 0.66,
+      "bc_mse_loss": 0.0055,
+      "seed_wall_time_s": 152.5
+    },
+    "total_timesteps": 81920,
+    "train_wall_time_s": 591.7,
+    "step0_eval": {
+      "timesteps": 0,
+      "elapsed_s": 36.6,
+      "strict_success_rate": 0.2,
+      "mean_max_progress": 0.6,
+      "mean_eval_reward": 64.13,
+      "mean_success_steps": 217.5
+    },
+    "best_online_eval": {
+      "timesteps": 32768,
+      "elapsed_s": 246.2,
+      "strict_success_rate": 0.2,
+      "mean_max_progress": 0.7,
+      "mean_eval_reward": 71.02,
+      "mean_success_steps": 228.0
+    },
+    "best_eval": {
+      "timesteps": 32768,
+      "elapsed_s": 246.2,
+      "strict_success_rate": 0.2,
+      "mean_max_progress": 0.7,
+      "mean_eval_reward": 71.02,
+      "mean_success_steps": 228.0
+    },
+    "checkpoint_dir": "/Users/jack/.gemini/antigravity/scratch/abc-sim-rl/checkpoints/sort_nuts_and_bolts",
+    "curve_path": "/Users/jack/.gemini/antigravity/scratch/abc-sim-rl/outputs/learning_curves/sort_nuts_and_bolts.json"
+  },
+  "sweep_away_paper_scraps_from_table": {
+    "task_name": "sweep_away_paper_scraps_from_table",
+    "algo": "ppo",
+    "seed_episodes": 40,
+    "seed_stats": {
+      "seed_episodes": 40,
+      "bc_transitions": 5658,
+      "teacher_sr": 0.6,
+      "teacher_prog": 0.76,
+      "bc_mse_loss": 0.00336,
+      "seed_wall_time_s": 172.7
+    },
+    "total_timesteps": 16384,
+    "train_wall_time_s": 298.6,
+    "step0_eval": {
+      "timesteps": 0,
+      "elapsed_s": 39.3,
+      "strict_success_rate": 0.5,
+      "mean_max_progress": 0.65,
+      "mean_eval_reward": 72.33,
+      "mean_success_steps": 141.4
+    },
+    "best_online_eval": {
+      "timesteps": 16384,
+      "elapsed_s": 298.6,
+      "strict_success_rate": 0.5,
+      "mean_max_progress": 0.65,
+      "mean_eval_reward": 72.33,
+      "mean_success_steps": 141.4
+    },
+    "best_eval": {
+      "timesteps": 16384,
+      "elapsed_s": 298.6,
+      "strict_success_rate": 0.5,
+      "mean_max_progress": 0.65,
+      "mean_eval_reward": 72.33,
+      "mean_success_steps": 141.4
+    },
+    "checkpoint_dir": "/Users/jack/.gemini/antigravity/scratch/abc-sim-rl/checkpoints/sweep_away_paper_scraps_from_table",
+    "curve_path": "/Users/jack/.gemini/antigravity/scratch/abc-sim-rl/outputs/learning_curves/sweep_away_paper_scraps_from_table.json"
+  }
+}
