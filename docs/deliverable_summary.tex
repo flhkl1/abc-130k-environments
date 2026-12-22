@@ -1,0 +1,45 @@
+\documentclass[12pt,letterpaper]{article}
+
+\usepackage[margin=1.1in]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage{xcolor}
+
+\pagestyle{empty}
+
+\definecolor{ink}{HTML}{1E242B}
+\definecolor{accent}{HTML}{2B5B84}
+\definecolor{hairline}{HTML}{CBD5E1}
+
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{1.35em}
+\hyphenpenalty=10000
+\exhyphenpenalty=10000
+
+\begin{document}
+\color{ink}
+\raggedright
+
+\vspace*{0pt plus 1fill}
+
+{\offinterlineskip
+{\color{accent}\rule{3.2em}{2.2pt}}\\[0.45em]
+{\color{hairline}\rule{\linewidth}{0.6pt}}
+}\par
+\vspace{1.6em}
+
+\fontsize{13.5}{22}\selectfont
+Across 197 ABC-130K tasks, we selected plastic bottle binning for rigid physics, abundant data, and geometric success criteria.
+
+We built a 30 Hz MuJoCo YAM simulator; calibrating wrist lag and gravity sag cut replay error 38\%.
+
+We formalized environment quality via four measurable pillars: schema fidelity, replay agreement, contact predicates, and replay-driven RL readiness.
+
+\vspace{1.6em}
+{\color{hairline}\rule{\linewidth}{0.6pt}}
+
+\vspace*{0pt plus 1.25fill}
+
+\end{document}

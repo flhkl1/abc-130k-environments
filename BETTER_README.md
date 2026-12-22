@@ -1,0 +1,88 @@
+Objective: find 5 tasks on XDOF-ABC-130K trajectories. Build good SIM environments for them. Verify those SIM environments by running RL on them.
+
+I first sought out what it meant for a SIM environment to be faithful.
+First I had to precisely define the shape of the tasks and datasets under question.
+
+First verified from the paper that we used 2 6-DoF YAM arms + 2 1-DoF parallel jaw grippers (14-DoF total). Also from states_actions.bin found that data was arrayed as 28 float64 numbers per step [14 states, 14 actions] ordered as [left_j1..6, left_grip, right_j1..6, right_grip], which is captured at 30Hz.
+
+Furthermore, actions are absolute joint-position targets in radians, and gripper values are normalized (0 closed, 1 open) which maps to [0, 0.0475] m per finger
+
+During this process we found that these real ABC 130K episodes record joint states and 3RGB cameras but not 6-DoF object poses. At this point I had enough information to decide the tasks. 
+
+Out of 197 tasks, I read from the paper's Appendix A that there were 7 rough categories. Listed: {pick-and-place, fine pick-and-place, folding, insertion/ejection, tool use sorting, tying/untying}. At this time, I want to situate my reasoning for picking these tasks in first principles thinking as well as what I believed to be the implicit goals from my conversation with Himanshu. The goal was to produce one to five environments where recorded actions led to comparable states in-sim as IRL. It seemed that there were longer term examples of cutting a carrot, playing chess, or some set of actions involved in building a PC (attatching screws to a standoff, etc.) as examples of our 1st draft ambition. Seeing as dextrous tasks were what we wanted to build towards, I decided to choose tasks from three first principles:
+1. Rigid body contact (this is fast and stable in MuJoCo and better given my limited compute, which as a constraint I am currently solving)
+2. Abundant real episodes (more data is better)
+3. Clear geometric success check (so writing a reward function is easier)
+
+We chose these 5 tasks, which fit the above criteria: {put_the_plastic_bottles_in_the_bin,
+  sort_the_legos_into_containers_by_color,
+  load_the_plates_into_the_dish_rack, turn_the_mug_right_side_up,
+  sweep_away_the_paper_scraps_from_the_table}
+
+To validate the pipeline end to end before scaling to all 5 tasks, we Construct an initial prototype on the plastic bottles task. 
+
+My mental model is that we are trying to build a simulation of a task, which is virtual copy of the real robot in some environment where there is also the object that reflects the task that has been done in the dataset. We would like it such that we can feed this digital robot action commands, and it will act as if it were in the real world. The current state of my understanding was to abstract RL to just letting the robot practice in some way so that it can succeed, such that it can transfer this ability to the real world in the future. In order to do this, we need the state and action data that comes from the specific trajectory that we identified in the dataset for that given task, as well as 6-DoF data for every single thing that is in the environment. 
+
+Naively we have that timeseries'd [state, action] data. I understood from that that we had to use that 28-dimensional data as a ground-truth benchmark to calibrate the simulated robot's motors. I learned that this was called "system identification"
+How it works: replay the action sequence in MuJoCo (physics sim), measure deviation of simulated joint angles from the real state (i.e. s_t+1 = a_t | s_t), and then "tune" the simulator's hidden control parameters until they match.
+
+What this tuning implies is in MuJoCo, each motor (an <actuator> in MuJoCo), acts as a small physics equation, τ = kₚ(a - q) - kᵥq̇, that exposes some tunable parameters (stiffness (kp), damping (kv), torque limits, joint friction, and command delay + gravity compensation). So producing a "good" virtual robot basically reduces to producing faithful actuators (beacuse the rest of the robot is easily represented somehow??? explain this). In practice this can be represented as:
+
+L(θ) = RMSE(12 joint state angles)
+min_θ L(θ) via a derivative-free optimizer (std. MuJoCo, it turns out, is not auto-diffable. Learned that in PyTorch or JAX, every operation is tracked so loss.backward() gets ∇_θL(θ) automatically, but CPU MuJoCo is a C-compiled physics engine that takes θ and does not compute intermediate gradients so there is no .backward(). 
+
+This theta* is literally a 7-dim config vector (SimPhysicsConfig) that defines how virtual YAM motors behave. Plugging this into MuJoCo effectively "calibrates" our virtual YAM robot whose motion tracks held-out real episodes (we found, 38% more accurately), with 0 phase lag.
+
+So in summary a faithful virtual YAM robot is:
+1. The 3D arm model, which is a CAD blueprint (yam_bottles_scene.xml + 19 .stl shape files from robot maker)
+2. 7 shared numbers basically our θ* (nuance here, there are 12 arm motors in the YAM robot of two types: big DM4340 motors on joints 1-3 and smaller DM4310 motors on joints 4-6 (and then x2 for bimanual), so we share stiffness and damping (kp, kv) within each motor type (4 numbers) + arm-wide delay, smoothing and gravity compensation means we avoid overfitting to our 4 small training episodes)
+
+But a faithful virtual YAM robot is only one part of the equation. A robot also sits in its surrounding environment, which I learned is generally formalized (i.e. ANY MuJoCo environment) as two layers:
+1. an XML file that declares for every object: a <body> tree, collision <geom> shapes (either a simple geometry like box or cylinder or a 3D .obj/.stl tree), <freejoint>, mass, and friction.
+which gets compiled into:
+2. a Python class that loads that XML file into MjModel/MjData, resets object positions, steps physics on actions taken, and computes reward/ success.
+
+In that formalism, the rest of the environment can be defined as a set of objects, where each object has a <body> with a <freejoint> that evolves under 6-DoF rigid-body (because we chose them for this property) dynamics. At each substep (0.002s), MuJoCo detects when collision <geom> shapes in the XML file touch, and solves for normal and friction contact forces using each geom's friction, condim and ocntact stiffness (solref/solimp) so the robot can grasp, lift and drop the objects. 
+
+The asymmetry here should immediately be obvious; while the virtual robot is well defined by its rigid skeleton in CAD and its motor dynamics theta&* can be system-ID'd directly from real [state,action] replay, we cannot similarly trivially define any other objects in the environment. Namely, any object (rigid-body) in an environment can be strictly defined by:
+
+1. 3D shape (.stl file)
+2. Initial state (starting 6-DoF pose, (x,y,z, quat determining rotation), initial velocity)
+3. Inertial properties: mass, center of mass, 3x3 inertia tensor (mass distribution)
+4. Contact / surface parameters (how forces transfer on touch): friction and contact compliance / damping coefficients.
+
+Clearly while we can hand-sculpt a CAD file for 3D shape of every object, and initial x,y,z state can be approximated as well as rotation and initial velocity is 0, ABC-130K does not record real 6-DoF object trajectories. What is harder still to tell are inertial properties as well as contact/surface parameters, which are not present in the dataset at all.
+
+You can imagine as a counterfactual that if we had those trajectories, we could simply spawn the simulated bottles at accurate initial t=0 positions, replay action[t], and verify whether the simulated bottle actually gets manipulated in the way that's shown in the dataset. We could also run the same argmin RMSE loop on the bottle mass, friction and contact stiffness on those trajectories until simulated motion matches real object motion, and in the RL case we could feed those real episodes straight through state-based RL as full (robot + object state, action, reward) demonstrations. 
+
+So what to do.
+
+The approach that we take in this first attempt is to do something called Domain Randomization. We basically say, okay, we have some idea (some hand-crafted approximation) of the object under question. We don't know exactly what the initial position is from the data, we don't have the 6-DoF path that matches to our (state,action) data from the robot, and we don't know parameters that define the contact physics. This basically defines a massive search space which we use RL to learn a policy invariant to all of these variables. So we randomize each of those unknown parameters. 
+
+How do we do this randomization? We use two parameter buckets and expand them via a training schedule.
+We sort each of the parameters into ones for which we have ground-truth availability and ones for which this is unmeasured.
+
+1. **Bucket 1 — Robot dynamics (data-anchored):** Even after calibrating $\theta^*$, our model still has `1.42°` held-out residual error and real hardware drifts over time (motors warm up, cables tug, and real lag varied by `~16 ms` between `real_put` and `real_throw`). So we center motor randomization on $\theta^*$ with tight, data-motivated jitter (`kp_scales ±15%`, `kv_scales ±15%`, `effective_delay_steps = 0.18 ± 0.5` steps) rather than guessing blindly around an uncalibrated default.
+2. **Bucket 2 — Unmeasured objects & contact (physical prior, no dataset ground truth):** Because ABC-130K lacks 6-DoF object trajectories, we initialize the bin and bottles to `amazon-far/abc`'s hand-authored `"home"` keyframe in `yam_bottles_scene.xml` (bin at `(0.70, 0.00, 0.76) m`, 4 lying bottles at `15 g` and friction `1.0`) and apply conservative physical starter jitter around those defaults (`bin_dxy ±3 cm`, `bottle_dxy ±4 cm` clipped to the reachable tabletop and clear of the bin, `bottle_yaw ∈ [-π, π]`, `bottle_mass_scale ±30%`, `bottle_friction_scale ±30%`). Crucially, these are unverified physical priors rather than data-identified bounds.
+
+**Training schedule (learnability):** Rather than a third bucket of parameters, *learnability* governs how wide we open Buckets 1 and 2 during RL training. To avoid a chicken-and-egg collapse (where wide randomization yields zero reward and hides which parameter broke learning), you first verify learning at `randomize=False` (0% DR), then turn on and widen one parameter axis at a time—or automate widening via Automatic Domain Randomization (ADR) once policy success stays high at the boundary. As of currently writing this, we have not run RL or ADR yet; the starter ranges above are implemented in `env/abc_bottles_env.py` and verified for clean, drift-free resets ready for Stage-1 RL.
+
+At this point, faithfully simulating our calibrated robot arm with data-given state-action pairs, paired with modelled task objects from reasonable priors, a geometric reward (which is easily defined by construction), and Domain Randomization over the environment unknowns as prescribed above, gives us a complete method for building an RL environment. The next step is to evaluate whether this RL environment is actually faithful.
+
+How do we do this?
+
+RL environments in real labs and academia (DeepMind, NVIDIA, ETH Zurich, Amazon FAR, Physical Intelligence, Boston Dynamics) are evaluated across three sequential gates:
+1. **Gate 1 — Pre-Training Physics & Replay Sanity:** Deterministic resets, passive contact/energy stability, open-loop real-to-sim action replay, and bracketing the task between a ~0% zero/random-action floor and a ~100% scripted/privileged oracle ceiling.
+2. **Gate 2 — In-Sim RL Trainability & Anti-Exploit Red-Teaming:** Training at least two distinct off-the-shelf RL algorithms (e.g., PPO and SAC) across multiple seeds (reported via `rliable` IQM + 95% bootstrap CIs) on a **decoupled binary task success metric**—not just shaped reward—then auditing top-scoring rollouts for simulator exploits (mesh interpenetration depth, Nyquist action chatter, torque/velocity saturation) and testing zero-shot transfer under perturbed solvers/timesteps (or a second physics engine).
+3. **Gate 3 — Sim-to-Real Predictive Validity (True Gold Standard):** Evaluating a spectrum of 8–12 weak-to-strong policy checkpoints in both simulation and physical hardware to verify **policy-ranking correlation** (Pearson $r$ / Spearman $\rho \gtrsim 0.85\text{–}0.92$, low SIMPLER **MMRV**), matched perturbation failure modes, and low proprioceptive state-distribution mismatch (Wasserstein/MMD).
+
+With current limitations we can't do Gate 3 yet (we don't have a physical YAM arm), so we explicitly do not claim real-world transfer.
+
+As of Dec 22 11pm, we completed **Gate 1** on our `put_the_plastic_bottles_in_the_bin` prototype (verified ABC-130K schema and 8-episode public slice, calibrated the 7-parameter YAM actuator model $\theta^*$ on 4 real train episodes cutting held-out arm RMSE by 38.2% to `1.42°` and phase lag to `0 ms`, built `ABCBottlesEnv` with Bucket 1 + Bucket 2 starter Domain Randomization, verified `3.0 mm` resting bottle stability, and verified scripted grasp-lift-drop predicate checks), and are now running **Gate 2** experiments to test:
+- Zero-action and uniform-random floor checks (~0% success) vs. scripted oracle ceiling (100% success),
+- Multi-seed **PPO** and **SAC** trainability on Stage-1 single-bottle binning (`randomize=False` first, then staged DR `randomize=True`), logging decoupled binary success (`bottle_in_bin`), pinch/lift rates, and `rliable`-style IQM + 95% bootstrap CIs, and
+- Automated **anti-exploit & solver-sensitivity audits** on the trained policies (max contact interpenetration depth, action Nyquist PSD chatter, actuator torque saturation, `dt/2` + integrator perturbation checks, and low-friction negative-control sensitivity).
+
+
+
+
