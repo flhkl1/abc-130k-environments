@@ -1,0 +1,42 @@
+{
+  "task_name": "put_plastic_bottles_in_bin",
+  "algo": "ppo",
+  "seed_episodes": 40,
+  "seed_stats": {
+    "seed_episodes": 40,
+    "total_transitions": 6526,
+    "bc_transitions": 5866,
+    "teacher_sr": 0.55,
+    "teacher_prog": 0.738,
+    "bc_mse_loss": 0.00331,
+    "seed_wall_time_s": 27.3
+  },
+  "total_timesteps": 98304,
+  "train_wall_time_s": 147.0,
+  "step0_eval": {
+    "timesteps": 0,
+    "elapsed_s": 5.9,
+    "strict_success_rate": 0.7,
+    "mean_max_progress": 0.8,
+    "mean_eval_reward": 99.4,
+    "mean_success_steps": 109.3
+  },
+  "best_online_eval": {
+    "timesteps": 49152,
+    "elapsed_s": 79.6,
+    "strict_success_rate": 0.9,
+    "mean_max_progress": 0.9,
+    "mean_eval_reward": 106.74,
+    "mean_success_steps": 123.7
+  },
+  "best_eval": {
+    "timesteps": 49152,
+    "elapsed_s": 79.6,
+    "strict_success_rate": 0.9,
+    "mean_max_progress": 0.9,
+    "mean_eval_reward": 106.74,
+    "mean_success_steps": 123.7
+  },
+  "checkpoint_dir": "/Users/jack/.gemini/antigravity/scratch/abc-sim-rl/checkpoints/put_plastic_bottles_in_bin",
+  "curve_path": "/Users/jack/.gemini/antigravity/scratch/abc-sim-rl/outputs/learning_curves/put_plastic_bottles_in_bin.json"
+}
