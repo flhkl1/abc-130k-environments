@@ -27,3 +27,14 @@ __pycache__/
 *.zip
 *.pt
 *.pth
+
+# Auto-fetched third-party task object meshes (downloaded on demand via scripts/download_assets.py)
+assets/task_bins/
+assets/mug/
+assets/tray/
+assets/garbage_can/
+assets/brush_flat/
+assets/dustpan/
+assets/paper_ball/
+MUJOCO_LOG.TXT
+
