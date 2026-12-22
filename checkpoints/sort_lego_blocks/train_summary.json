@@ -1,0 +1,42 @@
+{
+  "task_name": "sort_lego_blocks",
+  "algo": "ppo",
+  "seed_episodes": 40,
+  "seed_stats": {
+    "seed_episodes": 40,
+    "total_transitions": 9887,
+    "bc_transitions": 9367,
+    "teacher_sr": 0.1,
+    "teacher_prog": 0.525,
+    "bc_mse_loss": 0.00477,
+    "seed_wall_time_s": 70.1
+  },
+  "total_timesteps": 98304,
+  "train_wall_time_s": 279.3,
+  "step0_eval": {
+    "timesteps": 0,
+    "elapsed_s": 14.0,
+    "strict_success_rate": 0.2,
+    "mean_max_progress": 0.4667,
+    "mean_eval_reward": 62.25,
+    "mean_success_steps": 135.5
+  },
+  "best_online_eval": {
+    "timesteps": 81920,
+    "elapsed_s": 230.0,
+    "strict_success_rate": 0.3,
+    "mean_max_progress": 0.5667,
+    "mean_eval_reward": 69.57,
+    "mean_success_steps": 153.7
+  },
+  "best_eval": {
+    "timesteps": 81920,
+    "elapsed_s": 230.0,
+    "strict_success_rate": 0.3,
+    "mean_max_progress": 0.5667,
+    "mean_eval_reward": 69.57,
+    "mean_success_steps": 153.7
+  },
+  "checkpoint_dir": "/Users/jack/.gemini/antigravity/scratch/abc-sim-rl/checkpoints/sort_lego_blocks",
+  "curve_path": "/Users/jack/.gemini/antigravity/scratch/abc-sim-rl/outputs/learning_curves/sort_lego_blocks.json"
+}
