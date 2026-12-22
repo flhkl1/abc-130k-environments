@@ -1,0 +1,42 @@
+{
+  "task_name": "turn_mug_right_side_up",
+  "algo": "ppo",
+  "seed_episodes": 40,
+  "seed_stats": {
+    "seed_episodes": 40,
+    "total_transitions": 5385,
+    "bc_transitions": 2305,
+    "teacher_sr": 0.65,
+    "teacher_prog": 0.65,
+    "bc_mse_loss": 0.01524,
+    "seed_wall_time_s": 15.4
+  },
+  "total_timesteps": 98304,
+  "train_wall_time_s": 126.9,
+  "step0_eval": {
+    "timesteps": 0,
+    "elapsed_s": 5.7,
+    "strict_success_rate": 0.2,
+    "mean_max_progress": 0.2,
+    "mean_eval_reward": 83.7,
+    "mean_success_steps": 181.5
+  },
+  "best_online_eval": {
+    "timesteps": 98304,
+    "elapsed_s": 123.4,
+    "strict_success_rate": 0.4,
+    "mean_max_progress": 0.4,
+    "mean_eval_reward": 97.76,
+    "mean_success_steps": 100.5
+  },
+  "best_eval": {
+    "timesteps": 98304,
+    "elapsed_s": 123.4,
+    "strict_success_rate": 0.4,
+    "mean_max_progress": 0.4,
+    "mean_eval_reward": 97.76,
+    "mean_success_steps": 100.5
+  },
+  "checkpoint_dir": "/Users/jack/.gemini/antigravity/scratch/abc-sim-rl/checkpoints/turn_mug_right_side_up",
+  "curve_path": "/Users/jack/.gemini/antigravity/scratch/abc-sim-rl/outputs/learning_curves/turn_mug_right_side_up.json"
+}
