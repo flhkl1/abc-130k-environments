@@ -1,0 +1,26 @@
+{
+  "task_name": "put_the_plastic_bottles_in_the_bin",
+  "cameras": [
+    "top",
+    "left",
+    "right"
+  ],
+  "camera_resolutions": {
+    "top": [
+      224,
+      224
+    ],
+    "left": [
+      224,
+      224
+    ],
+    "right": [
+      224,
+      224
+    ]
+  },
+  "alignment": "fixed_clock_30hz_causal",
+  "t0_ns": 1744990494411579648,
+  "tick_ns": 33333333,
+  "num_steps": 636
+}

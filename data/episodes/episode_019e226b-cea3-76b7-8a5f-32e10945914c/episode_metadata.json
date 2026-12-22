@@ -1,0 +1,43 @@
+{
+  "episode_id": "episode_019e226b-cea3-76b7-8a5f-32e10945914c",
+  "task_name": "sim_put_the_plastic_bottles_in_the_bin",
+  "instruction": "sim_put the plastic bottles in the bin",
+  "scene": "hybrid",
+  "task": "put_bottles",
+  "source_delivery": "sim_put_the_plastic_bottles_in_the_bin",
+  "source_episode_dir": "/home/sky/xdof_dataset_export/shard_26/source/sim_put_the_plastic_bottles_in_the_bin/episode_019e226b-cea3-76b7-8a5f-32e10945914c",
+  "scene_source": "scene_assembled.xml",
+  "state_source": "integration_state.npy",
+  "num_steps": 886,
+  "fps": 30.0,
+  "image_width": 224,
+  "image_height": 168,
+  "render_backend": "mjwarp",
+  "cameras": [
+    "top",
+    "left",
+    "right"
+  ],
+  "videos": {
+    "combined": "combined_camera-images-rgb.mp4",
+    "left": "left_camera-images-rgb.mp4",
+    "right": "right_camera-images-rgb.mp4",
+    "top": "top_camera-images-rgb.mp4"
+  },
+  "initial_qpos_file": "initial_qpos.npy",
+  "initial_qpos_dim": 44,
+  "camera_resolutions": {
+    "top": [
+      224,
+      168
+    ],
+    "left": [
+      224,
+      168
+    ],
+    "right": [
+      224,
+      168
+    ]
+  }
+}

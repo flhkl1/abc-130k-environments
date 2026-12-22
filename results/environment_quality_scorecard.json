@@ -1,0 +1,543 @@
+{
+  "env_name": "ABCBottlesEnv-v0",
+  "task_name": "put_the_plastic_bottles_in_the_bin",
+  "dataset_name": "ABC-130K (i2rt YAM bimanual slice, 6 real + 2 sim episodes)",
+  "rubric_version": "1.0.0",
+  "generated_at_utc": "2026-12-21T11:53:39Z",
+  "overall_score": 95.08,
+  "overall_status": "WARN",
+  "dimensions": [
+    {
+      "dimension_id": "schema_control_semantics",
+      "name": "1. Schema & Control-Semantics Fidelity",
+      "weight": 0.25,
+      "score": 100.0,
+      "status": "PASS",
+      "summary": "Schema & control interface (14 DoF, 30.0 Hz, absolute_joint_position_targets) \u2014 PASS. Condition: Calibrated (30.0 Hz + Train-Only 7D Controller SysID).",
+      "checks": [
+        {
+          "name": "DoF count exact match",
+          "value": true,
+          "unit": "",
+          "target_pass": "True",
+          "target_warn": "True",
+          "status": "PASS",
+          "observability": "MEASURED_IN_DATASET",
+          "score_0_100": 100.0,
+          "notes": "actual=14, expected=14"
+        },
+        {
+          "name": "DoF ordering verified (L_j1..6, L_g, R_j1..6, R_g)",
+          "value": true,
+          "unit": "",
+          "target_pass": "True",
+          "target_warn": "True",
+          "status": "PASS",
+          "observability": "MEASURED_IN_DATASET",
+          "score_0_100": 100.0,
+          "notes": "Must match states_actions.bin 14D layout exactly."
+        },
+        {
+          "name": "Units & gripper mapping verified",
+          "value": true,
+          "unit": "",
+          "target_pass": "True",
+          "target_warn": "True",
+          "status": "PASS",
+          "observability": "MEASURED_IN_DATASET",
+          "score_0_100": 100.0,
+          "notes": "Arm joints in radians; gripper [0,1] -> [0, 0.0475] m finger slide (GRIPPER_MAX_OPEN)."
+        },
+        {
+          "name": "Action semantics verified",
+          "value": true,
+          "unit": "",
+          "target_pass": "True",
+          "target_warn": "True",
+          "status": "PASS",
+          "observability": "MEASURED_IN_DATASET",
+          "score_0_100": 100.0,
+          "notes": "Declared semantics: absolute_joint_position_targets"
+        },
+        {
+          "name": "Kinematic frame conventions verified",
+          "value": true,
+          "unit": "",
+          "target_pass": "True",
+          "target_warn": "True",
+          "status": "PASS",
+          "observability": "DERIVED_FROM_MODEL",
+          "score_0_100": 100.0,
+          "notes": "Base frames, joint axes, and left/right arm symmetry."
+        },
+        {
+          "name": "Control rate relative error",
+          "value": 0.0,
+          "unit": "ratio",
+          "target_pass": "<= 0.025 ratio",
+          "target_warn": "<= 0.05 ratio",
+          "status": "PASS",
+          "observability": "MEASURED_IN_DATASET",
+          "score_0_100": 100.0,
+          "notes": "sim=30.00 Hz vs dataset=30.00 Hz (20 substeps/tick)"
+        },
+        {
+          "name": "Dataset joint-limit coverage in sim",
+          "value": 1.0,
+          "unit": "frac",
+          "target_pass": ">= 0.995 frac",
+          "target_warn": ">= 0.95 frac",
+          "status": "PASS",
+          "observability": "MEASURED_IN_DATASET",
+          "score_0_100": 100.0,
+          "notes": "Fraction of real dataset joint samples strictly inside MuJoCo joint limits."
+        }
+      ],
+      "gaps": [],
+      "recommendations": []
+    },
+    {
+      "dimension_id": "kinematic_dynamic_replay",
+      "name": "2. Kinematic & Dynamic Action-Replay Consistency",
+      "weight": 0.35,
+      "score": 87.96,
+      "status": "WARN",
+      "summary": "Replayed 2 ep (843 steps): arm RMSE=0.0248 rad, EE pos RMSE=32.0 mm, gripper RMSE=0.1475. Evaluated strictly on Held-Out Real Val split (2 episodes, 843 transitions).",
+      "checks": [
+        {
+          "name": "Open-loop arm joint RMSE (12-DoF)",
+          "value": 0.024756913784432445,
+          "unit": "rad",
+          "target_pass": "<= 0.05 rad",
+          "target_warn": "<= 0.12 rad",
+          "status": "PASS",
+          "observability": "MEASURED_IN_DATASET",
+          "score_0_100": 92.57,
+          "notes": "n_ep=2, n_steps=843, p95=0.0399 rad"
+        },
+        {
+          "name": "FK end-effector position RMSE (L/R)",
+          "value": 0.03200475240252744,
+          "unit": "m",
+          "target_pass": "<= 0.02 m",
+          "target_warn": "<= 0.045 m",
+          "status": "WARN",
+          "observability": "DERIVED_FROM_MODEL",
+          "score_0_100": 70.59,
+          "notes": "p95=0.0745 m"
+        },
+        {
+          "name": "FK end-effector orientation RMSE (L/R)",
+          "value": 0.08471108322259303,
+          "unit": "rad",
+          "target_pass": "<= 0.1 rad",
+          "target_warn": "<= 0.25 rad",
+          "status": "PASS",
+          "observability": "DERIVED_FROM_MODEL",
+          "score_0_100": 87.29,
+          "notes": "Geodesic SO(3) angle error between real-FK and sim-FK wrist/grasp frames."
+        },
+        {
+          "name": "Gripper aperture RMSE (normalized)",
+          "value": 0.035475623735631574,
+          "unit": "norm",
+          "target_pass": "<= 0.05 norm",
+          "target_warn": "<= 0.12 norm",
+          "status": "PASS",
+          "observability": "MEASURED_IN_DATASET",
+          "score_0_100": 89.36,
+          "notes": "Free-space (unobstructed) RMSE; full-ep RMSE=0.1475 includes unmeasured bottle-grasp blockage."
+        },
+        {
+          "name": "Sim-vs-real phase lag",
+          "value": 0.0,
+          "unit": "steps",
+          "target_pass": "<= 1 steps",
+          "target_warn": "<= 2.5 steps",
+          "status": "PASS",
+          "observability": "MEASURED_IN_DATASET",
+          "score_0_100": 100.0,
+          "notes": "lag-comp arm RMSE=0.0248 rad"
+        }
+      ],
+      "gaps": [
+        "FK end-effector position RMSE (L/R): WARN (0.0320 m)"
+      ],
+      "recommendations": []
+    },
+    {
+      "dimension_id": "task_geometry_predicates",
+      "name": "3. Task-Geometry & Predicate Sufficiency",
+      "weight": 0.2,
+      "score": 96.48,
+      "status": "WARN",
+      "summary": "Task geometry & predicate (stable, predicate=yes, grasp-place=verified). Scripted pick-and-place verified 0->1 with 103 pinch steps.",
+      "checks": [
+        {
+          "name": "Contact physics stability (no NaN / blow-up)",
+          "value": true,
+          "unit": "",
+          "target_pass": "True",
+          "target_warn": "True",
+          "status": "PASS",
+          "observability": "UNMEASURED_IN_REAL",
+          "score_0_100": 100.0,
+          "notes": "Verified in MuJoCo across bottle-table, bottle-finger, and bottle-bin contacts."
+        },
+        {
+          "name": "Bottle resting settling drift",
+          "value": 0.0030001337700516365,
+          "unit": "m",
+          "target_pass": "<= 0.005 m",
+          "target_warn": "<= 0.02 m",
+          "status": "PASS",
+          "observability": "UNMEASURED_IN_REAL",
+          "score_0_100": 91.0,
+          "notes": "Max bottle COM displacement during zero-action settling sanity check."
+        },
+        {
+          "name": "Scripted grasp-lift-place feasibility verified",
+          "value": true,
+          "unit": "",
+          "target_pass": "True",
+          "target_warn": "True",
+          "status": "PASS",
+          "observability": "UNMEASURED_IN_REAL",
+          "score_0_100": 100.0,
+          "notes": "Confirms task is physically solvable with YAM collision geometry and finger friction."
+        },
+        {
+          "name": "Unambiguous geometric success predicate implemented",
+          "value": true,
+          "unit": "",
+          "target_pass": "True",
+          "target_warn": "True",
+          "status": "PASS",
+          "observability": "UNMEASURED_IN_REAL",
+          "score_0_100": 100.0,
+          "notes": "Geometric containment check (e.g., BottlesInBinEvaluator) using bin-frame bounds + settling."
+        },
+        {
+          "name": "Success predicate edge cases unit-tested",
+          "value": true,
+          "unit": "",
+          "target_pass": "True",
+          "target_warn": "Optional",
+          "status": "PASS",
+          "observability": "UNMEASURED_IN_REAL",
+          "score_0_100": 100.0,
+          "notes": "Covers inside bin, rim balancing, outside tipped, and displaced/tilted bin."
+        },
+        {
+          "name": "Randomized reset distribution implemented",
+          "value": true,
+          "unit": "",
+          "target_pass": "True",
+          "target_warn": "Optional",
+          "status": "PASS",
+          "observability": "UNMEASURED_IN_REAL",
+          "score_0_100": 100.0,
+          "notes": "Collision-free randomized bottle positions/orientations + bin placement jitter."
+        },
+        {
+          "name": "Reset workspace coverage score",
+          "value": 0.75,
+          "unit": "frac",
+          "target_pass": ">= 0.8 frac",
+          "target_warn": ">= 0.5 frac",
+          "status": "WARN",
+          "observability": "UNMEASURED_IN_REAL",
+          "score_0_100": 80.83,
+          "notes": "Fraction of reachable tabletop workspace & bottle orientation modes covered."
+        },
+        {
+          "name": "Unmeasured real states explicitly audited",
+          "value": true,
+          "unit": "",
+          "target_pass": "True",
+          "target_warn": "True",
+          "status": "PASS",
+          "observability": "UNMEASURED_IN_REAL",
+          "score_0_100": 100.0,
+          "notes": "9 state variables audited with minimal instrumentation."
+        }
+      ],
+      "gaps": [
+        "Real 6-DoF bottle & bin trajectories are absent in ABC-130K; contact fidelity is verified in sim only.",
+        "Reset workspace coverage score: WARN (0.7500 frac)"
+      ],
+      "recommendations": [
+        "Collect minimal real validation telemetry (top-camera checkerboard extrinsics + bottle weights) before closed-loop transfer."
+      ]
+    },
+    {
+      "dimension_id": "rl_readiness_sim2real",
+      "name": "4. RL-Readiness & Sim-to-Real Transfer Leverage",
+      "weight": 0.2,
+      "score": 100.0,
+      "status": "PASS",
+      "summary": "RL readiness (Gymnasium=yes, speed=2131.3 steps/s, DR-hook=yes). RGB render skipped (CGLError: invalid pixel format)",
+      "checks": [
+        {
+          "name": "Gymnasium API compliance (reset/step/spaces)",
+          "value": true,
+          "unit": "",
+          "target_pass": "True",
+          "target_warn": "True",
+          "status": "PASS",
+          "observability": "DERIVED_FROM_MODEL",
+          "score_0_100": 100.0,
+          "notes": "Verified observation/action spaces, truncated/terminated semantics, info dict."
+        },
+        {
+          "name": "Headless physics stepping throughput",
+          "value": 2131.344834234383,
+          "unit": "steps/s",
+          "target_pass": ">= 100 steps/s",
+          "target_warn": ">= 30 steps/s",
+          "status": "PASS",
+          "observability": "DERIVED_FROM_MODEL",
+          "score_0_100": 100.0,
+          "notes": "Single-env 30 Hz control steps/s on CPU."
+        },
+        {
+          "name": "Deterministic seeding verified",
+          "value": true,
+          "unit": "",
+          "target_pass": "True",
+          "target_warn": "Optional",
+          "status": "PASS",
+          "observability": "DERIVED_FROM_MODEL",
+          "score_0_100": 100.0,
+          "notes": "Same seed produces bit-identical resets and trajectories."
+        },
+        {
+          "name": "Dense + sparse reward alignment",
+          "value": true,
+          "unit": "",
+          "target_pass": "True",
+          "target_warn": "True",
+          "status": "PASS",
+          "observability": "UNMEASURED_IN_REAL",
+          "score_0_100": 100.0,
+          "notes": "Staged shaping aligns monotonically with terminal BottlesInBinEvaluator without reward hacking."
+        },
+        {
+          "name": "Domain randomization interface available",
+          "value": true,
+          "unit": "",
+          "target_pass": "True",
+          "target_warn": "Optional",
+          "status": "PASS",
+          "observability": "UNMEASURED_IN_REAL",
+          "score_0_100": 100.0,
+          "notes": "Supports per-episode randomization of PD gains, delay, friction, mass, and layout."
+        },
+        {
+          "name": "DR parameterized by measured replay error modes",
+          "value": true,
+          "unit": "",
+          "target_pass": "True",
+          "target_warn": "Optional",
+          "status": "PASS",
+          "observability": "MEASURED_IN_DATASET",
+          "score_0_100": 100.0,
+          "notes": "DR bounds derived from replay phase lag, joint RMSE, and observability audit."
+        },
+        {
+          "name": "Transfer-claim epistemic guard",
+          "value": true,
+          "unit": "",
+          "target_pass": "True",
+          "target_warn": "True",
+          "status": "PASS",
+          "observability": "UNMEASURED_IN_REAL",
+          "score_0_100": 100.0,
+          "notes": "Real transfer is NOT claimed without hardware testing."
+        }
+      ],
+      "gaps": [
+        "Closed-loop real hardware evaluation not yet run (expected prior to Phase 4 deployment)."
+      ],
+      "recommendations": [
+        "Follow staged real-robot deployment protocol (replay dry-run -> zero-object -> 1-bottle -> 4-bottle)."
+      ]
+    }
+  ],
+  "state_observability_audit": [
+    {
+      "state_name": "Arm joint positions (12-DoF, rad)",
+      "observability": "MEASURED_IN_DATASET",
+      "sim_available": true,
+      "real_available": true,
+      "impact_on_validation": "Primary ground truth for open-loop action replay and joint-limit checks.",
+      "minimal_real_instrumentation": "Already logged at 30 Hz in states_actions.bin."
+    },
+    {
+      "state_name": "Gripper aperture (2-DoF, normalized [0, 1])",
+      "observability": "MEASURED_IN_DATASET",
+      "sim_available": true,
+      "real_available": true,
+      "impact_on_validation": "Validates finger stroke scaling, sign convention, and PD tracking.",
+      "minimal_real_instrumentation": "Already logged; verify linear calibration against millimeter caliper at 0/50/100%."
+    },
+    {
+      "state_name": "Commanded joint/gripper targets (14-DoF, 30 Hz)",
+      "observability": "MEASURED_IN_DATASET",
+      "sim_available": true,
+      "real_available": true,
+      "impact_on_validation": "Drives deterministic open-loop replay; exposes real tracking lag vs sim PD.",
+      "minimal_real_instrumentation": "Already logged; log actuator send/recv timestamps for sub-tick delay ID."
+    },
+    {
+      "state_name": "End-effector TCP / grasp-site 6-DoF pose",
+      "observability": "DERIVED_FROM_MODEL",
+      "sim_available": true,
+      "real_available": false,
+      "impact_on_validation": "Computed via MuJoCo FK on real vs sim joint trajectories; catches link-length/frame bugs.",
+      "minimal_real_instrumentation": "Spot-check 3-5 static poses with checkerboard/AprilTag on wrist if kinematic bias suspected."
+    },
+    {
+      "state_name": "Joint velocities & motor torques (14-DoF)",
+      "observability": "UNMEASURED_IN_REAL",
+      "sim_available": true,
+      "real_available": false,
+      "impact_on_validation": "Prevents direct torque/friction/damping system ID; must infer PD mismatch from position lag.",
+      "minimal_real_instrumentation": "Log Damiao DM4340/DM4310 motor velocity & current feedback during a 60 s chirp/step ID sweep."
+    },
+    {
+      "state_name": "Plastic bottle 6-DoF poses (up to 4 bottles)",
+      "observability": "UNMEASURED_IN_REAL",
+      "sim_available": true,
+      "real_available": false,
+      "impact_on_validation": "Open-loop replay cannot assert real bottle pick/drop contact fidelity; only kinematics/dynamics of robot are verified.",
+      "minimal_real_instrumentation": "Calibrated top D405 RGB-D + lightweight 2D/3D bottle detector or AprilTag on cap for eval-time pose logging."
+    },
+    {
+      "state_name": "Orange bin 6-DoF pose & geometry",
+      "observability": "UNMEASURED_IN_REAL",
+      "sim_available": true,
+      "real_available": false,
+      "impact_on_validation": "Bin placement and sliding resistance are modeled from visual inspection rather than measured trajectory.",
+      "minimal_real_instrumentation": "Tape fiducial / measure bin center (x, y) on table grid and weigh bin once with kitchen scale."
+    },
+    {
+      "state_name": "Bottle mass, residual liquid, crush compliance, & surface friction",
+      "observability": "UNMEASURED_IN_REAL",
+      "sim_available": true,
+      "real_available": false,
+      "impact_on_validation": "Rigid-body sim approximates thin-walled PET deformation; grasp force transfer requires DR and real check.",
+      "minimal_real_instrumentation": "Weigh representative bottles (empty/crushed), measure slip angle on table, and run 1-bottle real grasp check."
+    },
+    {
+      "state_name": "Camera extrinsics & intrinsics (top/left/right D405)",
+      "observability": "UNMEASURED_IN_REAL",
+      "sim_available": true,
+      "real_available": false,
+      "impact_on_validation": "RGB frames exist in dataset, but sim-to-real visual alignment requires extrinsic/FOV calibration check.",
+      "minimal_real_instrumentation": "Capture 1 checkerboard frame per camera (top, left, right) on known table pose + export RealSense intrinsics."
+    }
+  ],
+  "targeted_dr_recommendations": [
+    {
+      "parameter": "action_latency_ticks (30 Hz control buffer)",
+      "evidence_driver": "Measured optimal phase lag = +0.00 steps (+0.0 ms)",
+      "recommended_range": "Discrete delay in [0, 1] ticks (0\u201333 ms) + sub-tick jitter",
+      "priority": "MEDIUM",
+      "rationale": "Compensates for real USB/CAN bus latency and teleop/controller pipeline lag between 30 Hz command issuance and observable joint response."
+    },
+    {
+      "parameter": "actuator_kp, actuator_kv, joint_frictionloss",
+      "evidence_driver": "Mean arm joint RMSE = 0.0248 rad; DM4340(j1-3)=0.0272 vs DM4310(j4-6)=0.0166 rad; lag-comp RMSE=0.0248 rad",
+      "recommended_range": "kp [0.80, 1.20]x nominal, kv [0.75, 1.30]x nominal, frictionloss [0.05, 0.20] N\u00b7m",
+      "priority": "MEDIUM",
+      "rationale": "Bridges lag-compensated tracking residual between MuJoCo implicit PD and real Damiao DM4340/DM4310 motor controller compliance and stiction."
+    },
+    {
+      "parameter": "gripper_kp, finger_friction, aperture_offset",
+      "evidence_driver": "Normalized gripper RMSE = 0.0355 (3.5% stroke)",
+      "recommended_range": "gripper kp [0.75, 1.25]x, pad friction [2.5, 4.5], aperture bias +/- 0.02 norm",
+      "priority": "MEDIUM",
+      "rationale": "Covers finger compliance under deformable PET bottle squeeze and stroke-calibration mismatch between normalized [0, 1] dataset commands and MuJoCo slide joints."
+    },
+    {
+      "parameter": "bottle_mass, bottle_radius, bottle_table_friction",
+      "evidence_driver": "UNMEASURED_IN_REAL (bottle 6-DoF, fill, crushability, and friction absent in ABC-130K)",
+      "recommended_range": "mass [0.012, 0.080] kg (empty to ~10% liquid), radius [0.024, 0.033] m, sliding friction [0.4, 1.4]",
+      "priority": "HIGH",
+      "rationale": "Prevents policy overfitting to 15 g rigid ideal cylinders when real bottles vary in diameter, denting, rolling resistance, and center-of-mass."
+    },
+    {
+      "parameter": "bin_xy_jitter, table_height_offset, wrist_camera_extrinsics (for RGB distillation)",
+      "evidence_driver": "FK EE pos RMSE = 32.0 mm + UNMEASURED bin/camera extrinsics",
+      "recommended_range": "bin XY +/- 0.04 m, yaw +/- 15 deg, table Z +/- 0.005 m; cam pos +/- 1 cm / rot +/- 2 deg",
+      "priority": "MEDIUM",
+      "rationale": "Absorbs uncalibrated table/bin shifts and residual EE positioning error so grasps and bin drops remain robust without real-time 6-DoF object tracking."
+    }
+  ],
+  "validation_scope_disclaimer": "Open-loop action replay validates robot schema, kinematics (FK), and unloaded/teleop joint-tracking dynamics ONLY on measured proprioceptive channels. Because ABC-130K real episodes do not include 6-DoF bottle/bin ground truth, contact forces, or motor torques, passing this scorecard certifies RL-readiness and kinematic/dynamic fidelity in simulation, NOT zero-shot sim-to-real transfer. Closed-loop hardware transfer must be verified via staged physical robot trials.",
+  "metadata": {
+    "condition": "calibrated",
+    "config": {
+      "physics_dt": 0.0016666666666666668,
+      "control_decimation": 20,
+      "control_dt": 0.03333333333333333,
+      "control_hz": 30.0,
+      "arm_kp": [
+        44.38402236979905,
+        44.38402236979905,
+        44.38402236979905,
+        8.219888244428635,
+        8.219888244428635,
+        8.219888244428635
+      ],
+      "arm_kv": [
+        2.8341968478435255,
+        2.8341968478435255,
+        2.8341968478435255,
+        1.1682389374247015,
+        1.1682389374247015,
+        1.1682389374247015
+      ],
+      "gripper_kp": 400.0,
+      "gripper_kv": 14.0,
+      "arm_gravcomp": 0.9443376493945956,
+      "action_delay_steps": 0.17744787337190066,
+      "action_lpf_alpha": 0.6654644052524523,
+      "randomize": false
+    },
+    "sysid_fit_split": "real_train",
+    "scorecard_eval_split": "real_val_held_out",
+    "baseline_comparison": {
+      "baseline_overall_score": 90.96,
+      "baseline_overall_status": "WARN",
+      "baseline_dimensions": {
+        "schema_control_semantics": {
+          "score": 98.32,
+          "status": "PASS"
+        },
+        "kinematic_dynamic_replay": {
+          "score": 81.07,
+          "status": "WARN"
+        },
+        "task_geometry_predicates": {
+          "score": 96.48,
+          "status": "WARN"
+        },
+        "rl_readiness_sim2real": {
+          "score": 93.57,
+          "status": "WARN"
+        }
+      },
+      "held_out_val_improvements": {
+        "arm_rmse_pooled_reduction_pct": 38.19066267387669,
+        "arm_rmse_ep_mean_reduction_pct": 37.59231926638492,
+        "ee_pos_rmse_pooled_reduction_pct": 21.303102589487356,
+        "ee_rot_rmse_pooled_reduction_pct": 26.35201100211704,
+        "phase_lag_abs_ms_before": 33.333333,
+        "phase_lag_abs_ms_after": 0.0,
+        "phase_lag_abs_reduction_pct": 100.0
+      }
+    }
+  }
+}
