@@ -365,6 +365,7 @@ class ABCBottlesEnv(gym.Env):
         self.model.body_mass[:] = self._base_body_mass
         self.model.body_inertia[:] = self._base_body_inertia
         self.model.geom_friction[:] = self._base_geom_friction
+        mujoco.mj_setConst(self.model, self._fk_data)
 
     # ------------------------------------------------------------------
     # Action / state conversion helpers
@@ -500,6 +501,9 @@ class ABCBottlesEnv(gym.Env):
             self.model.body_mass[bid] = self._base_body_mass[bid] * ms
             self.model.body_inertia[bid] = self._base_body_inertia[bid] * ms
             mass_scales[name] = ms
+        # Recompute MuJoCo derived inertial constants (body_invweight0, etc.)
+        # so implicitfast contact solves do not diverge after mass/inertia DR.
+        mujoco.mj_setConst(self.model, self._fk_data)
         record["bottle_mass_scale"] = mass_scales
 
         fric_scale = float(rng.uniform(0.7, 1.3))
