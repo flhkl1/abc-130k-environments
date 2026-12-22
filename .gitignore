@@ -1,0 +1,30 @@
+# Python & virtualenvs
+.venv/
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+*.egg-info/
+
+# Upstream checkout & large downloaded data/tarballs (reproduced via scripts/setup_abc.sh)
+abc/
+data/
+*.tar
+*.tar.gz
+
+# Non-critical-path local scratch & live dashboard files
+scripts/live_viewer.py
+outputs/live/
+*.tmp.mp4
+
+# Intermediate checkpoints (keep best_* + train_summary.json per task; exclude duplicate final/step0)
+checkpoints/*/final_model.zip
+checkpoints/*/final_vecnormalize.pkl
+checkpoints/*/step0_bc_model.zip
+checkpoints/*/step0_bc_vecnormalize.pkl
+checkpoints/*/best_online_model.zip
+checkpoints/*/best_online_vecnormalize.pkl
+
+# OS & simulator log artifacts
+.DS_Store
+MUJOCO_LOG.TXT

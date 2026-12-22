@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools>=69", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "abc-130k-environments"
+version = "0.1.0"
+description = "5-task ABC-130K MuJoCo RL environments, Warm-PPO + OmniReset training, and policy-quality evaluation suite."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "Apache-2.0" }
+dependencies = [
+    "mujoco~=3.8.0",
+    "gymnasium>=1.1",
+    "torch>=2.4",
+    "stable-baselines3>=2.4",
+    "numpy>=1.26",
+    "scipy>=1.12",
+    "matplotlib>=3.8",
+    "imageio[ffmpeg]>=2.34",
+    "av>=12.0",
+    "tyro>=0.9",
+    "huggingface_hub>=0.25",
+    "mcap>=1.2",
+    "mcap-protobuf-support>=0.5",
+    "pillow>=10.0",
+]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["abc_rl*"]
