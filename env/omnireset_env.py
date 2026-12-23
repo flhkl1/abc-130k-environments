@@ -778,15 +778,23 @@ class OmniResetEnv(gym.Env):
                     )
                 continue
 
-            # Fine progression bins (~12-15 steps per bin, bin 0 = true start t==0)
-            if n_bins_fixed is None:
-                n_bins_fixed = max(6, int(round(success_step / 14.0)) + 1)
-                bins = [[] for _ in range(n_bins_fixed)]
-
             # Partition trajectory into OmniReset's 4 canonical interaction families
             t_grasp = first_grasp_step if first_grasp_step is not None else max(2, int(0.25 * success_step))
             t_near_goal = max(t_grasp + 1, int(round(0.78 * success_step)))
             t_near_goal = min(t_near_goal, max(t_grasp + 1, success_step - 12))
+
+            # Fine progression bins:
+            #   bin 0          : true tabletop start (t == 0)
+            #   near_object    : 4-step micro-bins so precise approach/descent stitches cleanly
+            #   grasp/near_goal: ~14-step bins
+            if n_bins_fixed is None:
+                n_approach_bins = max(2, int(round(max(1, t_grasp - 1) / 4.0)))
+                n_post_bins = max(4, int(round(max(1, success_step - t_grasp) / 14.0)))
+                n_bins_fixed = 1 + n_approach_bins + n_post_bins
+                bins = [[] for _ in range(n_bins_fixed)]
+            else:
+                n_approach_bins = max(2, int(round(max(1, t_grasp - 1) / 4.0)))
+                n_post_bins = max(1, n_bins_fixed - 1 - n_approach_bins)
 
             for t, _in_pinch, snap in raw_snaps:
                 snap.steps_to_goal = max(1, success_step - t)
@@ -796,13 +804,12 @@ class OmniResetEnv(gym.Env):
                 else:
                     if t < t_grasp:
                         snap.family = "near_object"
-                    elif t < t_near_goal:
-                        snap.family = "grasp"
+                        frac_a = float(t - 1) / float(max(1, t_grasp - 1))
+                        snap.bin_idx = min(n_approach_bins, 1 + int(frac_a * n_approach_bins))
                     else:
-                        snap.family = "near_goal"
-                    # Map t in [1 .. success_step-1] smoothly into bins [1 .. n_bins_fixed-1]
-                    frac = float(t - 1) / float(max(1, success_step - 1))
-                    snap.bin_idx = min(n_bins_fixed - 1, 1 + int(frac * (n_bins_fixed - 1)))
+                        snap.family = "grasp" if t < t_near_goal else "near_goal"
+                        frac_p = float(t - t_grasp) / float(max(1, success_step - t_grasp))
+                        snap.bin_idx = min(n_bins_fixed - 1, 1 + n_approach_bins + int(frac_p * n_post_bins))
                 bank[snap.family].append(snap)
                 bins[snap.bin_idx].append(snap)
 
