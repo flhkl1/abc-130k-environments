@@ -90,6 +90,7 @@ class OmniResetSnapshot:
     """Exact contact-consistent MuJoCo simulator snapshot for OmniReset."""
 
     family: str
+    bin_idx: int
     step_idx: int
     steps_to_goal: int
     qpos: np.ndarray
@@ -370,7 +371,7 @@ class ProgrammaticResetGenerator:
 
 
 # Process-local cache so multiple env instances share programmatic banks cleanly
-_BANK_CACHE: dict[tuple[str, int, float], dict[str, list[OmniResetSnapshot]]] = {}
+_BANK_CACHE: dict[tuple[str, int, float], tuple[dict[str, list[OmniResetSnapshot]], list[list[OmniResetSnapshot]]]] = {}
 
 
 class OmniResetEnv(gym.Env):
@@ -462,6 +463,7 @@ class OmniResetEnv(gym.Env):
         self._step_count = 0
         self._episode_horizon = self.max_episode_steps
         self._current_reset_family = "start"
+        self._current_reset_bin = 0
         self._current_reset_step_idx = 0
         self._ever_grasped = False
         self._ever_lifted = False
@@ -473,8 +475,10 @@ class OmniResetEnv(gym.Env):
         self.base_env.reset(seed=0)
         self._ready_arm_state = self._compute_ready_pose()
         self._reset_bank: dict[str, list[OmniResetSnapshot]] | None = None
+        self._reset_bins: list[list[OmniResetSnapshot]] | None = None
+        self._bin_probs: np.ndarray | None = None
         if self.reset_mode not in ("eval", "start"):
-            self._reset_bank = self._get_or_build_reset_bank()
+            self._reset_bank, self._reset_bins = self._get_or_build_reset_bank()
 
     @property
     def model(self) -> mujoco.MjModel:
@@ -640,6 +644,7 @@ class OmniResetEnv(gym.Env):
     def _capture_snapshot(self, family: str, step_idx: int, steps_to_goal: int) -> OmniResetSnapshot:
         return OmniResetSnapshot(
             family=family,
+            bin_idx=0,
             step_idx=int(step_idx),
             steps_to_goal=int(steps_to_goal),
             qpos=self.data.qpos.copy(),
@@ -682,6 +687,7 @@ class OmniResetEnv(gym.Env):
         self._ever_lifted = bool(snap.ever_lifted)
         self._init_non_target_mug_pos = {k: v.copy() for k, v in snap.init_non_target_mug_pos.items()}
         self._current_reset_family = snap.family
+        self._current_reset_bin = snap.bin_idx
         self._current_reset_step_idx = snap.step_idx
 
     def _reset_to_tabletop_start(self, seed: int | None = None, add_noise: bool = False) -> None:
@@ -699,6 +705,7 @@ class OmniResetEnv(gym.Env):
         self._ever_grasped = False
         self._ever_lifted = False
         self._current_reset_family = "start"
+        self._current_reset_bin = 0
         self._current_reset_step_idx = 0
         if self.short_task == "mug_flip":
             self._init_non_target_mug_pos = {
@@ -708,14 +715,16 @@ class OmniResetEnv(gym.Env):
         else:
             self._init_non_target_mug_pos = {}
 
-    def _get_or_build_reset_bank(self) -> dict[str, list[OmniResetSnapshot]]:
+    def _get_or_build_reset_bank(self) -> tuple[dict[str, list[OmniResetSnapshot]], list[list[OmniResetSnapshot]]]:
         cache_key = (self.short_task, self.bank_trajectories, round(self.reset_noise_std, 4))
         if cache_key in _BANK_CACHE:
             return _BANK_CACHE[cache_key]
 
         bank: dict[str, list[OmniResetSnapshot]] = {f: [] for f in RESET_FAMILIES}
+        bins: list[list[OmniResetSnapshot]] = []
         gen = ProgrammaticResetGenerator(self)
         rng = np.random.default_rng(12345 + self.task_index)
+        n_bins_fixed: int | None = None
 
         for traj_idx in range(self.bank_trajectories):
             # Trajectory 0 is always clean nominal; subsequent trajectories add small start jitter
@@ -769,39 +778,64 @@ class OmniResetEnv(gym.Env):
                     )
                 continue
 
-            # Partition trajectory into OmniReset's 4 canonical interaction families:
-            #   start       : t == 0 (true tabletop initial pose)
-            #   near_object : approach / pre-grasp (1 .. grasp_boundary)
-            #   grasp       : stable grasp, lift, transport, handoff
-            #   near_goal   : final ~22% pre-release / insertion window before r=1
+            # Fine progression bins (~12-15 steps per bin, bin 0 = true start t==0)
+            if n_bins_fixed is None:
+                n_bins_fixed = max(6, int(round(success_step / 14.0)) + 1)
+                bins = [[] for _ in range(n_bins_fixed)]
+
+            # Partition trajectory into OmniReset's 4 canonical interaction families
             t_grasp = first_grasp_step if first_grasp_step is not None else max(2, int(0.25 * success_step))
             t_near_goal = max(t_grasp + 1, int(round(0.78 * success_step)))
-            # Ensure near_goal always includes the last 10..25 steps before clean release
             t_near_goal = min(t_near_goal, max(t_grasp + 1, success_step - 12))
 
             for t, _in_pinch, snap in raw_snaps:
                 snap.steps_to_goal = max(1, success_step - t)
                 if t == 0:
                     snap.family = "start"
-                elif t < t_grasp:
-                    snap.family = "near_object"
-                elif t < t_near_goal:
-                    snap.family = "grasp"
+                    snap.bin_idx = 0
                 else:
-                    snap.family = "near_goal"
+                    if t < t_grasp:
+                        snap.family = "near_object"
+                    elif t < t_near_goal:
+                        snap.family = "grasp"
+                    else:
+                        snap.family = "near_goal"
+                    # Map t in [1 .. success_step-1] smoothly into bins [1 .. n_bins_fixed-1]
+                    frac = float(t - 1) / float(max(1, success_step - 1))
+                    snap.bin_idx = min(n_bins_fixed - 1, 1 + int(frac * (n_bins_fixed - 1)))
                 bank[snap.family].append(snap)
+                bins[snap.bin_idx].append(snap)
 
-        # Sanity guarantee: every family non-empty
         for fam in RESET_FAMILIES:
             if not bank[fam]:
                 raise RuntimeError(f"Empty OmniReset family {fam!r} for task {self.short_task}")
+        # Ensure no empty fine bin
+        for bi in range(len(bins)):
+            if not bins[bi]:
+                bins[bi] = list(bins[max(0, bi - 1)])
 
-        _BANK_CACHE[cache_key] = bank
-        return bank
+        _BANK_CACHE[cache_key] = (bank, bins)
+        return bank, bins
+
+    def get_num_reset_bins(self) -> int:
+        if self._reset_bins is None:
+            self._reset_bank, self._reset_bins = self._get_or_build_reset_bank()
+        return len(self._reset_bins)
+
+    def set_bin_probs(self, probs: list[float] | np.ndarray | None) -> None:
+        """Update per-bin reset distribution (used by Frontier-Weighted OmniReset)."""
+        if probs is None:
+            self._bin_probs = None
+            return
+        p = np.asarray(probs, dtype=np.float64)
+        p = np.maximum(p, 0.0)
+        s = float(p.sum())
+        if s > 0.0:
+            self._bin_probs = p / s
 
     def get_reset_bank_summary(self) -> dict[str, int]:
         if self._reset_bank is None:
-            self._reset_bank = self._get_or_build_reset_bank()
+            self._reset_bank, self._reset_bins = self._get_or_build_reset_bank()
         return {fam: len(self._reset_bank[fam]) for fam in RESET_FAMILIES}
 
     def reset(
@@ -820,18 +854,26 @@ class OmniResetEnv(gym.Env):
             self._reset_to_tabletop_start(seed=seed, add_noise=add_noise)
             self._episode_horizon = self.max_episode_steps
         else:
-            if self._reset_bank is None:
-                self._reset_bank = self._get_or_build_reset_bank()
+            if self._reset_bank is None or self._reset_bins is None:
+                self._reset_bank, self._reset_bins = self._get_or_build_reset_bank()
             if mode == "omnireset":
-                fam_idx = int(self.np_random.choice(len(RESET_FAMILIES), p=self._family_probs))
-                family = RESET_FAMILIES[fam_idx]
+                if self._bin_probs is not None and len(self._bin_probs) == len(self._reset_bins):
+                    bi = int(self.np_random.choice(len(self._reset_bins), p=self._bin_probs))
+                    snaps = self._reset_bins[bi]
+                    snap = snaps[int(self.np_random.integers(0, len(snaps)))]
+                    family = snap.family
+                else:
+                    fam_idx = int(self.np_random.choice(len(RESET_FAMILIES), p=self._family_probs))
+                    family = RESET_FAMILIES[fam_idx]
+                    snaps = self._reset_bank[family]
+                    snap = snaps[int(self.np_random.integers(0, len(snaps)))]
             elif mode in RESET_FAMILIES:
                 family = mode
+                snaps = self._reset_bank[family]
+                snap = snaps[int(self.np_random.integers(0, len(snaps)))]
             else:
                 raise ValueError(f"Unknown reset_mode {mode!r}")
 
-            snaps = self._reset_bank[family]
-            snap = snaps[int(self.np_random.integers(0, len(snaps)))]
             add_reset_noise = (mode == "omnireset") and (family != "start" or float(self.np_random.random()) < 0.65)
             self._restore_snapshot(snap, add_noise=add_reset_noise)
             if self.adaptive_horizon and family != "start":
@@ -843,6 +885,7 @@ class OmniResetEnv(gym.Env):
         info = {
             "task": self.short_task,
             "reset_family": self._current_reset_family,
+            "reset_bin": self._current_reset_bin,
             "reset_step_idx": self._current_reset_step_idx,
             "clean_success": False,
             "exploit": False,
@@ -894,6 +937,7 @@ class OmniResetEnv(gym.Env):
             "task": self.short_task,
             "task_eval": task_eval,
             "reset_family": self._current_reset_family,
+            "reset_bin": self._current_reset_bin,
             "reset_step_idx": self._current_reset_step_idx,
             "clean_success": self._clean_success,
             "exploit": self._exploit_violated,

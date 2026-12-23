@@ -109,13 +109,16 @@ def evaluate_task_policy(
 
 
 class OmniResetEvalCallback(BaseCallback):
-    """Logs backward-stitching progress across all 4 OmniReset families and saves best model."""
+    """Logs backward-stitching progress, updates Frontier-Weighted OmniReset bin probs, and saves best model."""
 
     def __init__(
         self,
         task: str,
         save_dir: Path,
         eval_freq: int,
+        n_bins: int,
+        frontier_resets: bool = True,
+        frontier_update_freq: int = 8192,
         n_start_eps: int = 10,
         early_stop_streak: int = 2,
         verbose: int = 1,
@@ -124,13 +127,55 @@ class OmniResetEvalCallback(BaseCallback):
         self.task = task
         self.save_dir = save_dir
         self.eval_freq = int(eval_freq)
+        self.n_bins = max(1, int(n_bins))
+        self.frontier_resets = bool(frontier_resets)
+        self.frontier_update_freq = int(frontier_update_freq)
         self.n_start_eps = int(n_start_eps)
         self.early_stop_streak = int(early_stop_streak)
         self.last_eval_step = 0
+        self.last_frontier_step = 0
         self.best_score = -1.0
         self.perfect_streak = 0
         self.history: list[dict[str, Any]] = []
         self.t0 = time.perf_counter()
+
+        # Per-bin rolling success EMA (bin 0 = true tabletop start, bin K-1 = closest to goal)
+        self.bin_ema = np.zeros(self.n_bins, dtype=np.float64)
+        self.bin_counts = np.zeros(self.n_bins, dtype=np.int64)
+        self.frontier_bin = self.n_bins - 1
+
+    def _compute_frontier_probs(self) -> np.ndarray:
+        K = self.n_bins
+        # Active frontier: highest-progress bin not yet mastered (< 0.65 EMA success)
+        b_star = K - 1
+        while b_star > 0 and self.bin_counts[b_star] >= 8 and self.bin_ema[b_star] >= 0.65:
+            b_star -= 1
+        self.frontier_bin = b_star
+
+        probs = np.full(K, 0.10 / K, dtype=np.float64)  # 10% global diversity across all stages
+        if b_star == 0:
+            probs[0] += 0.70
+            if K > 1:
+                probs[1:] += 0.20 / (K - 1)
+        else:
+            if self.bin_ema[b_star] >= 0.30:
+                probs[b_star] += 0.45
+                probs[b_star - 1] += 0.25
+            else:
+                probs[b_star] += 0.65
+                probs[b_star - 1] += 0.05
+            # 20% rehearsal across already-mastered suffix bins (>= b_star)
+            suffix_n = K - b_star
+            probs[b_star:] += 0.20 / suffix_n
+
+        probs /= probs.sum()
+        return probs
+
+    def _push_frontier_probs(self) -> None:
+        if not self.frontier_resets:
+            return
+        probs = self._compute_frontier_probs()
+        self.training_env.env_method("set_bin_probs", probs.tolist())
 
     def _run_eval(self) -> bool:
         metrics = evaluate_task_policy(self.model, self.task, n_start_eps=self.n_start_eps)
@@ -138,6 +183,8 @@ class OmniResetEvalCallback(BaseCallback):
         entry = {
             "timesteps": int(self.num_timesteps),
             "elapsed_min": round(elapsed_m, 2),
+            "frontier_bin": int(self.frontier_bin),
+            "n_bins": int(self.n_bins),
             **metrics,
         }
         self.history.append(entry)
@@ -161,11 +208,10 @@ class OmniResetEvalCallback(BaseCallback):
             f"[{self.task:12s}] step={self.num_timesteps:8,d} ({elapsed_m:5.1f}m) | "
             f"START(nom/noisy)={100*metrics['eval_start_nom']:5.1f}%/{100*metrics['eval_start_noisy']:5.1f}% | "
             f"stages[obj={100*fs['near_object']:4.0f}% grp={100*fs['grasp']:4.0f}% goal={100*fs['near_goal']:4.0f}%] | "
-            f"steps={metrics['eval_steps_nom']:5.1f} exp={100*metrics['eval_exploit_rate']:3.0f}%{tag}",
+            f"bin={self.frontier_bin:2d}/{self.n_bins-1:2d} steps={metrics['eval_steps_nom']:5.1f} exp={100*metrics['eval_exploit_rate']:3.0f}%{tag}",
             flush=True,
         )
 
-        # Save live progress JSON every eval
         (self.save_dir / "metrics.json").write_text(
             json.dumps({"task": self.task, "history": self.history, "best": self.history[-1] if improved else None}, indent=2)
         )
@@ -189,10 +235,33 @@ class OmniResetEvalCallback(BaseCallback):
         return True
 
     def _on_training_start(self) -> None:
-        # Evaluate step 0 untrained baseline for honest Before vs After logging
+        self._push_frontier_probs()
         self._run_eval()
 
+    def _on_rollout_end(self) -> None:
+        # Prevent Gaussian exploration collapse while backward frontier is still advancing
+        if hasattr(self.model.policy, "log_std"):
+            min_ls = -1.75 if self.frontier_bin > 0 else -2.30
+            with torch.no_grad():
+                self.model.policy.log_std.clamp_(min=min_ls, max=-0.3)
+
     def _on_step(self) -> bool:
+        dones = self.locals.get("dones")
+        infos = self.locals.get("infos")
+        if dones is not None and infos is not None:
+            for done, info in zip(dones, infos):
+                if done and "reset_bin" in info:
+                    bi = int(info["reset_bin"])
+                    if 0 <= bi < self.n_bins:
+                        succ = 1.0 if (info.get("clean_success") and not info.get("exploit")) else 0.0
+                        self.bin_counts[bi] += 1
+                        alpha = max(0.06, 1.0 / float(self.bin_counts[bi]))
+                        self.bin_ema[bi] = (1.0 - alpha) * self.bin_ema[bi] + alpha * succ
+
+        if self.num_timesteps - self.last_frontier_step >= self.frontier_update_freq:
+            self.last_frontier_step = self.num_timesteps
+            self._push_frontier_probs()
+
         if self.num_timesteps - self.last_eval_step >= self.eval_freq:
             self.last_eval_step = self.num_timesteps
             return self._run_eval()
@@ -253,12 +322,12 @@ def train_single_task(
     policy_kwargs = dict(
         activation_fn=nn.SiLU,
         net_arch=dict(pi=[256, 256], vf=[256, 256]),
-        log_std_init=-1.0,
+        log_std_init=-0.85,
         ortho_init=True,
     )
 
     def _lr_schedule(progress_remaining: float) -> float:
-        return float(lr * (0.25 + 0.75 * progress_remaining))
+        return float(lr * (0.33 + 0.67 * progress_remaining))
 
     resume_path = save_dir / "best_model.zip"
     if resume and resume_path.is_file():
@@ -271,8 +340,8 @@ def train_single_task(
             vec_env,
             learning_rate=_lr_schedule,
             n_steps=n_steps_per_env,
-            batch_size=512,
-            n_epochs=6,
+            batch_size=256,
+            n_epochs=10,
             gamma=gamma,
             gae_lambda=0.95,
             clip_range=0.2,
@@ -287,10 +356,13 @@ def train_single_task(
         # Save step-0 untrained checkpoint for honest Before-vs-After rendering
         model.save(str(save_dir / "untrained_model"))
 
+    n_bins = int(vec_env.env_method("get_num_reset_bins")[0])
     cb = OmniResetEvalCallback(
         task=task,
         save_dir=save_dir,
         eval_freq=eval_freq,
+        n_bins=n_bins,
+        frontier_resets=True,
         n_start_eps=10,
         early_stop_streak=early_stop_streak,
     )
@@ -383,7 +455,7 @@ def main() -> None:
     parser.add_argument("--reset-noise-std", type=float, default=0.015)
     parser.add_argument("--bank-trajectories", type=int, default=3)
     parser.add_argument("--lr", type=float, default=3e-4)
-    parser.add_argument("--ent-coef", type=float, default=0.002)
+    parser.add_argument("--ent-coef", type=float, default=0.004)
     parser.add_argument("--gamma", type=float, default=0.992)
     parser.add_argument("--early-stop-streak", type=int, default=2)
     parser.add_argument("--resume", action="store_true", help="Resume from existing best_model.zip if present")
