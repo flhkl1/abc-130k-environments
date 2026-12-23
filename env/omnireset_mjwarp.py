@@ -183,9 +183,10 @@ class MJWarpOmniResetVecEnv:
         }
 
         # Allocate MuJoCo Warp model & batched data on GPU
-        # Generous contact/constraint buffers for complex mesh scenes (mug_flip, sweep, lego_sorting)
-        ncon_pw = 160 if self.short_task in ("mug_flip", "sweep", "lego_sorting") else 96
-        nj_pw = 480 if self.short_task in ("mug_flip", "sweep", "lego_sorting") else 320
+        # Dynamically size contact/constraint buffers from actual mj_data.ncon / mj_data.nefc
+        mujoco.mj_forward(mj_model, mj_data)
+        ncon_pw = max(128, int(mj_data.ncon * 2.5) + 64)
+        nj_pw = max(320, int(mj_data.nefc * 1.8) + 256)
         with wp.ScopedDevice(str(self.device)):
             self.m = mjw.put_model(mj_model)
             self.d = _alloc_mjw_data(mjw, mj_model, mj_data, self.n_envs, ncon_pw, nj_pw)
