@@ -150,9 +150,9 @@ class OmniResetEvalCallback(BaseCallback):
 
     def _compute_frontier_probs(self) -> np.ndarray:
         K = self.n_bins
-        # Active frontier: highest-progress bin not yet mastered (< 0.60 EMA success)
+        # Active frontier: highest-progress bin not yet >= 0.48 EMA success
         b_star = K - 1
-        while b_star > 0 and self.bin_counts[b_star] >= 6 and self.bin_ema[b_star] >= 0.60:
+        while b_star > 0 and self.bin_counts[b_star] >= 6 and self.bin_ema[b_star] >= 0.48:
             b_star -= 1
         self.frontier_bin = b_star
 
@@ -162,15 +162,15 @@ class OmniResetEvalCallback(BaseCallback):
             if K > 1:
                 probs[1:] += 0.40 / (K - 1)  # strong rehearsal prevents forgetting late stages
         else:
-            if self.bin_ema[b_star] >= 0.30:
-                probs[b_star] += 0.30
-                probs[b_star - 1] += 0.15
+            if self.bin_ema[b_star] >= 0.25:
+                probs[b_star] += 0.28
+                probs[b_star - 1] += 0.22
             else:
-                probs[b_star] += 0.40
-                probs[b_star - 1] += 0.05
-            # 45% rehearsal across already-mastered suffix bins (>= b_star) prevents ping-pong forgetting
+                probs[b_star] += 0.42
+                probs[b_star - 1] += 0.08
+            # 40% rehearsal across already-mastered suffix bins (>= b_star) prevents ping-pong forgetting
             suffix_n = K - b_star
-            probs[b_star:] += 0.45 / suffix_n
+            probs[b_star:] += 0.40 / suffix_n
 
         probs /= probs.sum()
         return probs
