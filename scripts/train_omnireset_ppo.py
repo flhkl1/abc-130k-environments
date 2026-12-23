@@ -121,6 +121,7 @@ class OmniResetEvalCallback(BaseCallback):
         frontier_update_freq: int = 8192,
         n_start_eps: int = 10,
         early_stop_streak: int = 2,
+        resume: bool = False,
         verbose: int = 1,
     ) -> None:
         super().__init__(verbose)
@@ -132,6 +133,7 @@ class OmniResetEvalCallback(BaseCallback):
         self.frontier_update_freq = int(frontier_update_freq)
         self.n_start_eps = int(n_start_eps)
         self.early_stop_streak = int(early_stop_streak)
+        self.resume = bool(resume)
         self.last_eval_step = 0
         self.last_frontier_step = 0
         self.best_score = -1.0
@@ -146,9 +148,9 @@ class OmniResetEvalCallback(BaseCallback):
 
     def _compute_frontier_probs(self) -> np.ndarray:
         K = self.n_bins
-        # Active frontier: highest-progress bin not yet mastered (< 0.65 EMA success)
+        # Active frontier: highest-progress bin not yet mastered (< 0.60 EMA success)
         b_star = K - 1
-        while b_star > 0 and self.bin_counts[b_star] >= 8 and self.bin_ema[b_star] >= 0.65:
+        while b_star > 0 and self.bin_counts[b_star] >= 6 and self.bin_ema[b_star] >= 0.60:
             b_star -= 1
         self.frontier_bin = b_star
 
@@ -234,16 +236,46 @@ class OmniResetEvalCallback(BaseCallback):
             return False
         return True
 
+    def _seed_bins_on_resume(self) -> None:
+        """Probe each bin briefly on --resume so Frontier-Weighted sampling resumes at the exact frontier."""
+        env = OmniResetEnv(self.task, reset_mode="omnireset", bank_trajectories=1, adaptive_horizon=True)
+        for bi in range(self.n_bins - 1, -1, -1):
+            probs = [1.0 if i == bi else 0.0 for i in range(self.n_bins)]
+            env.set_bin_probs(probs)
+            succs = []
+            for ep in range(6):
+                obs, _ = env.reset(seed=7000 + 10 * bi + ep)
+                for _ in range(env.max_episode_steps):
+                    act, _ = self.model.predict(obs, deterministic=True)
+                    obs, _r, term, trunc, info = env.step(act)
+                    if term or trunc:
+                        succs.append(1.0 if (info["clean_success"] and not info["exploit"]) else 0.0)
+                        break
+            self.bin_ema[bi] = float(np.mean(succs)) if succs else 0.0
+            self.bin_counts[bi] = 8
+        env.close()
+
     def _on_training_start(self) -> None:
+        # Keep gripper exploration gentle so thin plates/mugs aren't shaken out mid-pinch
+        if hasattr(self.model.policy, "log_std"):
+            with torch.no_grad():
+                self.model.policy.log_std[6].clamp_(max=-1.6)
+                self.model.policy.log_std[13].clamp_(max=-1.6)
+        if self.resume:
+            self._seed_bins_on_resume()
         self._push_frontier_probs()
         self._run_eval()
 
     def _on_rollout_end(self) -> None:
-        # Prevent Gaussian exploration collapse while backward frontier is still advancing
+        # Per-dim std guard: keep arm exploration alive without shaking pinched grippers open!
         if hasattr(self.model.policy, "log_std"):
-            min_ls = -1.75 if self.frontier_bin > 0 else -2.30
+            arm_min = -2.00 if self.frontier_bin > 0 else -2.40
             with torch.no_grad():
-                self.model.policy.log_std.clamp_(min=min_ls, max=-0.3)
+                for j in range(14):
+                    if j in (6, 13):
+                        self.model.policy.log_std[j].clamp_(min=-3.0, max=-1.35)
+                    else:
+                        self.model.policy.log_std[j].clamp_(min=arm_min, max=-0.4)
 
     def _on_step(self) -> bool:
         dones = self.locals.get("dones")
@@ -365,6 +397,7 @@ def train_single_task(
         frontier_resets=True,
         n_start_eps=10,
         early_stop_streak=early_stop_streak,
+        resume=resume and resume_path.is_file(),
     )
     model.learn(total_timesteps=total_steps, callback=cb, progress_bar=False)
     model.save(str(save_dir / "final_model"))
@@ -455,7 +488,7 @@ def main() -> None:
     parser.add_argument("--reset-noise-std", type=float, default=0.015)
     parser.add_argument("--bank-trajectories", type=int, default=3)
     parser.add_argument("--lr", type=float, default=3e-4)
-    parser.add_argument("--ent-coef", type=float, default=0.004)
+    parser.add_argument("--ent-coef", type=float, default=0.002)
     parser.add_argument("--gamma", type=float, default=0.992)
     parser.add_argument("--early-stop-streak", type=int, default=2)
     parser.add_argument("--resume", action="store_true", help="Resume from existing best_model.zip if present")
