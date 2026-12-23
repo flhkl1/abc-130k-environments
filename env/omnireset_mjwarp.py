@@ -45,6 +45,19 @@ from env.omnireset_env import (
 )
 
 
+def _quat_wxyz_to_mat(q: torch.Tensor) -> torch.Tensor:
+    """Convert MuJoCo `(w, x, y, z)` quaternions of shape `(..., 4)` to `(..., 3, 3)` rotation matrices."""
+    q = q / (torch.linalg.norm(q, dim=-1, keepdim=True) + 1e-8)
+    w, x, y, z = q.unbind(dim=-1)
+    xx, yy, zz = x * x, y * y, z * z
+    xy, xz, yz = x * y, x * z, y * z
+    wx, wy, wz = w * x, w * y, w * z
+    r0 = torch.stack([1.0 - 2.0 * (yy + zz), 2.0 * (xy - wz), 2.0 * (xz + wy)], dim=-1)
+    r1 = torch.stack([2.0 * (xy + wz), 1.0 - 2.0 * (xx + zz), 2.0 * (yz - wx)], dim=-1)
+    r2 = torch.stack([2.0 * (xz - wy), 2.0 * (yz + wx), 1.0 - 2.0 * (xx + yy)], dim=-1)
+    return torch.stack([r0, r1, r2], dim=-2)
+
+
 def _alloc_mjw_data(mjw: Any, mj_model: mujoco.MjModel, mj_data: mujoco.MjData, n_envs: int, nconmax_per_world: int, njmax_per_world: int) -> Any:
     """Create batched MuJoCo Warp Data compatible with both PyPI and GitHub `mujoco_warp` signatures."""
     fn = getattr(mjw, "put_data", None) or getattr(mjw, "make_data")
@@ -184,9 +197,11 @@ class MJWarpOmniResetVecEnv:
         self.ctrl_t = wp.to_torch(self.d.ctrl)            # (N, nu)
         self.xpos_t = wp.to_torch(self.d.xpos)            # (N, nbody, 3)
         self.xipos_t = wp.to_torch(self.d.xipos)          # (N, nbody, 3)
-        self.xmat_t = wp.to_torch(self.d.xmat)            # (N, nbody, 3, 3) or (N, nbody, 9)
+        self.xmat_t = wp.to_torch(self.d.xmat) if hasattr(self.d, "xmat") else None
+        self.xquat_t = wp.to_torch(self.d.xquat) if hasattr(self.d, "xquat") else None
         self.site_xpos_t = wp.to_torch(self.d.site_xpos)  # (N, nsite, 3)
-        self.site_xmat_t = wp.to_torch(self.d.site_xmat)  # (N, nsite, 3, 3) or (N, nsite, 9)
+        self.site_xmat_t = wp.to_torch(self.d.site_xmat) if hasattr(self.d, "site_xmat") else None
+        self.site_xquat_t = wp.to_torch(self.d.site_xquat) if hasattr(self.d, "site_xquat") else None
         self.xanchor_t = wp.to_torch(self.d.xanchor)      # (N, njnt, 3)
         self.xaxis_t = wp.to_torch(self.d.xaxis)          # (N, njnt, 3)
 
@@ -244,10 +259,16 @@ class MJWarpOmniResetVecEnv:
             self.clear_r = 0.075
 
     def _xmat_3x3(self, body_id: int) -> torch.Tensor:
-        return self.xmat_t[:, body_id].reshape(self.n_envs, 3, 3)
+        if self.xmat_t is not None:
+            return self.xmat_t[:, body_id].reshape(self.n_envs, 3, 3)
+        assert self.xquat_t is not None
+        return _quat_wxyz_to_mat(self.xquat_t[:, body_id])
 
     def _site_xmat_3x3(self, site_id: int) -> torch.Tensor:
-        return self.site_xmat_t[:, site_id].reshape(self.n_envs, 3, 3)
+        if self.site_xmat_t is not None:
+            return self.site_xmat_t[:, site_id].reshape(self.n_envs, 3, 3)
+        assert self.site_xquat_t is not None
+        return _quat_wxyz_to_mat(self.site_xquat_t[:, site_id])
 
     def _get_arm_q_and_qd(self) -> tuple[torch.Tensor, torch.Tensor]:
         ql = self.qpos_t[:, self.left_qpos_adr]
