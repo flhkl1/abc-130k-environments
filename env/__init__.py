@@ -13,6 +13,12 @@ from env.base_yam_env import (
     BaseYAMEnv,
     make_calibrated_config,
 )
+from env.omnireset_env import (
+    ALL5_TASKS,
+    RESET_FAMILIES,
+    MultiTaskOmniResetEnv,
+    OmniResetEnv,
+)
 from env.registry import (
     TASK_ALIASES,
     TASK_NAMES,
@@ -30,6 +36,7 @@ from env.tasks import (
 
 __all__ = [
     "ABCBottlesEnv",
+    "ALL5_TASKS",
     "BIN_BODY_NAME",
     "BOTTLE_BODY_NAMES",
     "BaseYAMEnv",
@@ -40,6 +47,9 @@ __all__ = [
     "GRIPPER_MAX_OPEN",
     "LegoSortingTaskEnv",
     "MugFlipTaskEnv",
+    "MultiTaskOmniResetEnv",
+    "OmniResetEnv",
+    "RESET_FAMILIES",
     "SimPhysicsConfig",
     "SweepTaskEnv",
     "TASK_ALIASES",

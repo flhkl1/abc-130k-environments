@@ -28,10 +28,8 @@ __pycache__/
 *.pt
 *.pth
 results/gate3_overnight/checkpoints/
-results/all5_rl_checkpoints/
-results/all5_bimanual_checkpoints/
+results/omnireset_checkpoints/
 results/videos/
-results/videos_v2/
 
 # Auto-fetched third-party task object meshes (downloaded on demand via scripts/download_assets.py)
 assets/task_bins/
