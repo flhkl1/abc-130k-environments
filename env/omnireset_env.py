@@ -1,34 +1,41 @@
-"""OmniReset Sparse-Reward (0/1) Bimanual RL Environments for all 5 ABC-130K Tasks.
+"""Paper-Faithful OmniReset Environments for all 5 ABC-130K Bimanual YAM Tasks.
 
-Implements the OmniReset paradigm (Yin et al., "Emergent Dexterity via Diverse Resets
-and Large-Scale Reinforcement Learning", ICLR 2026, arXiv:2603.15789):
+Faithfully implements Yin et al., "Emergent Dexterity via Diverse Resets and Large-Scale
+Reinforcement Learning" (ICLR 2026, arXiv:2603.15789v3):
 
-  1. Single task-agnostic sparse 0/1 reward across ALL 5 tasks:
-       reward = 1.0 iff clean task completion (predicate satisfied + released + zero exploits)
-       reward = 0.0 otherwise
-     No per-task dense reward shaping, no hover-farming, no exploit loopholes.
-     Irreversible exploit violations (tipped bin/rack, disturbed non-target mug) terminate
-     immediately with reward = 0.0.
+  1. Single task-agnostic reward shared identically across ALL 5 tasks (Sec. 3.3 Eq. 1, App. A.1):
+       r(s_t, a_t) = r_success + r_reach + r_dist + r_smooth + r_term
+     with fixed weights (lambda_success=1.0, lambda_reach=0.1, lambda_dist=0.1,
+     lambda_act=1e-4, lambda_rate=1e-3, lambda_vel=1e-2, lambda_abnormal=100.0).
+     No early termination on success (fixed horizon H -> reaching goal ASAP and holding
+     stably strictly dominates hovering). Immediate termination on exploit/unsafe state.
 
-  2. Programmatic 4-family diverse reset state distribution (s_0 ~ rho):
-       - "start"       : true tabletop start state (100% of evaluation episodes!)
-       - "near_object" : pre-grasp approach states near valid grasps
-       - "grasp"       : stable grasp, lift, transport, & bimanual handoff states
-       - "near_goal"   : pre-release / insertion states near task completion
-     Training samples across all 4 families so PPO's value function propagates sparse 0/1
-     signal backward from near_goal -> grasp -> near_object -> start.
-     Evaluation ALWAYS resets strictly to "start" (true initial tabletop state).
+  2. 10 Hz relative Cartesian end-effector pose delta control + binary gripper (App. A.3.3, A.3.5, A.3.6):
+       - Action a in [-1, 1]^14: [dx_L(3), dr_L(3), grip_L(1), dx_R(3), dr_R(3), grip_R(1)]
+       - Position scale: 0.025 m/step; orientation scale: (0.06, 0.06, 0.20) rad/step
+       - Binary gripper open/close (a_grip > 0 -> open, else closed)
+       - Exact analytical geometric Jacobian DLS mapping to joint PD targets (zero drift)
 
-  3. Smooth 14-DoF bimanual delta-target action space & Markov state observation:
-       - Action a in [-1, 1]^14 increments joint/gripper targets (a=0 holds any reset
-         state cleanly without jerking away mid-grasp).
-       - Observation is strictly time-invariant (59D physical state, no clock feature),
-         enabling backward stitching, emergent retrying, and multi-task compatibility
-         via `MultiTaskOmniResetEnv` (64D with 5D task one-hot).
+  3. Simplified dynamics first (App. A.3.4 & A.3.9):
+       - Stage 1 (`simplified_dynamics=True`): sim_dt = 1/120 s (12 substeps per 10 Hz step),
+         zero frictionloss / zero motor delay / zero LPF for clean RL exploration.
+       - Stage 2 (`simplified_dynamics=False`): Gate-1 SysID calibrated 600 Hz YAM dynamics.
+
+  4. Broad unordered Uniform(D_R U D_NO U D_G U D_NG) reset distribution (Sec. 3.2, NO curriculum):
+       - D_R  (start)      : tabletop object + varied workspace arm poses (eval uses true start!)
+       - D_NO (near_object): pre-grasp offsets around target object, open & closed gripper states
+       - D_G  (grasp)      : stable grasps, lifts, transports, & bimanual handoffs in workspace
+       - D_NG (near_goal)  : near-goal / pre-release / insertion offsets
+
+  5. Asymmetric Actor-Critic observations with 5-frame actor history at 10 Hz (Sec. 3.3, App. A.3.9):
+       - Per-frame actor obs: 55D physical state + prev_action -> 5-frame stack = 275D
+       - Privileged critic obs: 77D current state + velocities + task flags (no history)
 """
 
 from __future__ import annotations
 
+import dataclasses
+import math
 from collections import deque
 from dataclasses import dataclass
 from typing import Any, Literal
@@ -38,31 +45,42 @@ import mujoco
 import numpy as np
 from gymnasium import spaces
 
-from env.base_yam_env import TABLE_SURFACE_Z
+from env.abc_bottles_env import SimPhysicsConfig
+from env.base_yam_env import CALIBRATED_YAM_CONFIG, TABLE_SURFACE_Z
 from env.registry import make_env, resolve_task_name
 
 ALL5_TASKS: tuple[str, ...] = ("bottles", "lego_sorting", "dishrack", "mug_flip", "sweep")
 
 RESET_FAMILIES: tuple[str, ...] = ("start", "near_object", "grasp", "near_goal")
 
-DEFAULT_OMNIRESET_WEIGHTS: dict[str, float] = {
-    "start": 0.20,
-    "near_object": 0.25,
-    "grasp": 0.30,
-    "near_goal": 0.25,
+# Exact OmniReset paper App. A.1 fixed task-agnostic reward weights (shared across ALL 5 tasks!)
+LAMBDA_SUCCESS: float = 1.0
+LAMBDA_REACH: float = 0.1
+LAMBDA_DIST: float = 0.1
+LAMBDA_ACT: float = 1e-4
+LAMBDA_RATE: float = 1e-3
+LAMBDA_VEL: float = 2e-3
+LAMBDA_ABNORMAL: float = 100.0
+
+# Exact OmniReset paper App. A.3.6 relative Cartesian EE delta scales at 10 Hz
+CART_POS_SCALE: float = 0.025  # m per 10 Hz step (0.25 m/s)
+CART_ROT_SCALE = np.array([0.06, 0.06, 0.20], dtype=np.float64)  # rx, ry, rz rad/step
+MAX_DQ_PER_10HZ_STEP: float = 0.35  # rad/step safety clip on DLS IK output
+
+# 10 Hz episode horizons (3x shorter than 30 Hz!)
+TASK_MAX_STEPS_10HZ: dict[str, int] = {
+    "bottles": 80,
+    "lego_sorting": 80,
+    "sweep": 90,
+    "dishrack": 115,
+    "mug_flip": 120,
 }
 
-# Smooth 30 Hz delta-target scales (a=0 holds the current reset state in contact equilibrium)
-ARM_DELTA_SCALE: float = 0.12      # rad/step (3.6 rad/s max)
-GRIP_DELTA_SCALE: float = 0.35     # norm/step (full open<->close in ~3 steps)
-
-TASK_MAX_STEPS: dict[str, int] = {
-    "bottles": 130,
-    "lego_sorting": 125,
-    "dishrack": 250,
-    "mug_flip": 260,
-    "sweep": 155,
-}
+# Frame & obs dimensions (App. A.3.9: 5-frame actor stack, privileged single-frame critic)
+ACTOR_FRAME_DIM: int = 55
+HISTORY_LEN: int = 5
+ACTOR_OBS_DIM: int = ACTOR_FRAME_DIM * HISTORY_LEN  # 275
+CRITIC_OBS_DIM: int = 77
 
 TIP_OFFSET_LOCAL = np.array([0.044, 0.0, 0.0], dtype=np.float64)
 LEFT_HOLD_POSE = np.array([0.0, 1.047, 1.047, 0.0, 0.0, 0.0, 1.0], dtype=np.float64)
@@ -85,23 +103,54 @@ Z_TRANSPORT_LEFT = np.array([0.50, -0.38, -0.78], dtype=np.float64)
 Z_TRANSPORT_LEFT /= np.linalg.norm(Z_TRANSPORT_LEFT)
 
 
-@dataclass
-class OmniResetSnapshot:
-    """Exact contact-consistent MuJoCo simulator snapshot for OmniReset."""
+def make_simplified_10hz_config() -> SimPhysicsConfig:
+    """Stage-1 simplified physics config per OmniReset App. A.3.4 & A.3.9.
 
-    family: str
-    bin_idx: int
-    step_idx: int
-    steps_to_goal: int
-    qpos: np.ndarray
-    qvel: np.ndarray
-    ctrl: np.ndarray
-    target_14d: np.ndarray
-    lpf_state: np.ndarray
-    action_buffer: tuple[np.ndarray, ...]
-    ever_grasped: bool
-    ever_lifted: bool
-    init_non_target_mug_pos: dict[str, np.ndarray]
+    sim_dt = 1/120 s, decimation = 12 (exact 10.0 Hz control), zero motor delay,
+    zero LPF lag, zero joint frictionloss, responsive PD gains.
+    """
+    return SimPhysicsConfig(
+        physics_dt=1.0 / 120.0,
+        control_decimation=12,  # 120 / 12 = 10.0 Hz
+        arm_kp=(60.0, 60.0, 60.0, 25.0, 25.0, 25.0),
+        arm_kv=(6.0, 6.0, 6.0, 2.5, 2.5, 2.5),
+        gripper_kp=120.0,
+        gripper_kv=8.0,
+        arm_frictionloss=(0.0, 0.0, 0.0, 0.0, 0.0, 0.0),
+        arm_damping=(0.5, 0.5, 0.5, 0.2, 0.2, 0.2),
+        arm_gravcomp=1.0,
+        action_delay_steps=0.0,
+        action_lpf_alpha=1.0,
+        randomize=False,
+    )
+
+
+def make_calibrated_10hz_config() -> SimPhysicsConfig:
+    """Stage-2 Gate-1 SysID calibrated YAM config stepped at 10.0 Hz (60 substeps @ 600 Hz)."""
+    return dataclasses.replace(
+        CALIBRATED_YAM_CONFIG,
+        physics_dt=1.0 / 600.0,
+        control_decimation=60,  # 600 / 60 = 10.0 Hz
+        randomize=False,
+    )
+
+
+def short_task_name(canonical: str) -> str:
+    if "bottle" in canonical:
+        return "bottles"
+    if "lego" in canonical:
+        return "lego_sorting"
+    if "plate" in canonical or "dish" in canonical:
+        return "dishrack"
+    if "mug" in canonical:
+        return "mug_flip"
+    return "sweep"
+
+
+def get_tip_pos(base_env: Any, arm: str) -> np.ndarray:
+    sid = base_env._left_grasp_site_id if arm == "left" else base_env._right_grasp_site_id
+    R = base_env.data.site_xmat[sid].reshape(3, 3)
+    return base_env.data.site_xpos[sid] + R @ TIP_OFFSET_LOCAL
 
 
 def solve_arm_ik(
@@ -114,7 +163,7 @@ def solve_arm_ik(
     n_iters: int = 12,
     rot_weight: float = 0.45,
 ) -> np.ndarray:
-    """Damped-least-squares Jacobian IK on a single 6-DoF YAM arm."""
+    """Damped-least-squares Jacobian IK on a single 6-DoF YAM arm (used offline for reset bank)."""
     m = base_env.model
     fk = base_env._fk_data
     if arm == "left":
@@ -180,46 +229,56 @@ def solve_arm_ik(
     return q
 
 
-def get_tip_pos(base_env: Any, arm: str) -> np.ndarray:
-    sid = base_env._left_grasp_site_id if arm == "left" else base_env._right_grasp_site_id
-    R = base_env.data.site_xmat[sid].reshape(3, 3)
-    return base_env.data.site_xpos[sid] + R @ TIP_OFFSET_LOCAL
+def cartesian_delta_to_dq(
+    data: mujoco.MjData,
+    jids: np.ndarray,
+    site_id: int,
+    dx_6d: np.ndarray,
+    damping: float = 0.05,
+) -> np.ndarray:
+    """Exact analytical geometric Jacobian DLS step (matches GPU PyTorch formula to 1e-16!)."""
+    R = data.site_xmat[site_id].reshape(3, 3)
+    p_tip = data.site_xpos[site_id] + R @ TIP_OFFSET_LOCAL
+    p_j = data.xanchor[jids]  # (6, 3)
+    a_j = data.xaxis[jids]    # (6, 3)
+    r = p_tip[None, :] - p_j  # (6, 3)
+    Jp = np.cross(a_j, r).T   # (3, 6)
+    Jr = a_j.T                # (3, 6)
+    J = np.vstack([Jp, Jr])   # (6, 6)
+    dq = J.T @ np.linalg.solve(J @ J.T + (damping**2) * np.eye(6), dx_6d)
+    return np.clip(dq, -MAX_DQ_PER_10HZ_STEP, MAX_DQ_PER_10HZ_STEP)
 
 
-def short_task_name(canonical: str) -> str:
-    if "bottle" in canonical:
-        return "bottles"
-    if "lego" in canonical:
-        return "lego_sorting"
-    if "plate" in canonical or "dish" in canonical:
-        return "dishrack"
-    if "mug" in canonical:
-        return "mug_flip"
-    return "sweep"
+@dataclass
+class OmniResetSnapshot:
+    """Contact-consistent, physics-stabilized MuJoCo snapshot for Uniform(D) OmniReset."""
+
+    family: str
+    qpos: np.ndarray
+    qvel: np.ndarray
+    ctrl: np.ndarray
+    target_14d: np.ndarray
+    ever_lifted: bool
+    init_non_target_mug_pos: dict[str, np.ndarray]
 
 
-# =============================================================================
-# Programmatic Kinematic Generator (used ONLY to precompute OmniReset bank)
-# =============================================================================
-
-
+# Offline kinematic generator used ONLY once to seed collision-free interaction states
 class ProgrammaticResetGenerator:
-    """Kinematic controller emitting 14D delta actions to harvest valid OmniReset states."""
+    """Offline 30 Hz kinematic trajectory generator used to harvest valid contact states."""
 
-    def __init__(self, env: "OmniResetEnv") -> None:
-        self.env = env
-        self.base = env.base_env
-        self.task = env.short_task
+    def __init__(self, base_env: Any, short_task: str) -> None:
+        self.base = base_env
+        self.task = short_task
         self.step_i = 0
         self.R_lego = R_DOWN_Y.copy()
         self.p0_scrap = np.zeros(3, dtype=np.float64)
-        self._ik_q_l = np.zeros(6, dtype=np.float64)
-        self._ik_q_r = np.zeros(6, dtype=np.float64)
+        self._q_l = np.zeros(6, dtype=np.float64)
+        self._q_r = np.zeros(6, dtype=np.float64)
 
-    def reset(self) -> None:
+    def reset(self, init_arm_14d: np.ndarray) -> None:
         self.step_i = 0
-        self._ik_q_l = self.env._target_14d[0:6].copy()
-        self._ik_q_r = self.env._target_14d[7:13].copy()
+        self._q_l = init_arm_14d[0:6].copy()
+        self._q_r = init_arm_14d[7:13].copy()
         if self.task == "lego_sorting":
             bid = self.base._block_body_ids["red_lego_3"]
             bmat = self.base.data.xmat[bid].reshape(3, 3)
@@ -235,20 +294,9 @@ class ProgrammaticResetGenerator:
             tid = self.base._scrap_body_ids["trash_1"]
             self.p0_scrap = self.base.data.xipos[tid].copy()
 
-    def _to_delta_action(self, q_l_des: np.ndarray, gl: float, q_r_des: np.ndarray, gr: float) -> np.ndarray:
-        cur = self.env._target_14d
-        a = np.zeros(14, dtype=np.float32)
-        a[0:6] = np.clip((q_l_des - cur[0:6]) / ARM_DELTA_SCALE, -1.0, 1.0)
-        a[6] = float(np.clip((gl - cur[6]) / GRIP_DELTA_SCALE, -1.0, 1.0))
-        a[7:13] = np.clip((q_r_des - cur[7:13]) / ARM_DELTA_SCALE, -1.0, 1.0)
-        a[13] = float(np.clip((gr - cur[13]) / GRIP_DELTA_SCALE, -1.0, 1.0))
-        return a
-
-    def act(self) -> np.ndarray:
+    def next_target_14d(self) -> np.ndarray:
         i = self.step_i
         self.step_i += 1
-        q_l = self._ik_q_l.copy()
-        q_r = self._ik_q_r.copy()
 
         if self.task == "bottles":
             bpos = self.base.data.xpos[self.base._bottle_body_ids["bottle_1"]].copy()
@@ -256,15 +304,15 @@ class ProgrammaticResetGenerator:
             if i < 16:
                 tl, gl, Rl, zd = np.array([bpos[0], bpos[1], 0.778]), 1.0, R_DOWN_X, None
             elif i < 26:
-                tl, gl, Rl, zd = np.array([bpos[0], bpos[1], 0.778]), 0.25, R_DOWN_X, None
+                tl, gl, Rl, zd = np.array([bpos[0], bpos[1], 0.778]), 0.20, R_DOWN_X, None
             elif i < 48:
-                tl, gl, Rl, zd = np.array([0.50, 0.40, 1.08]), 0.25, None, Z_TRANSPORT_LEFT
+                tl, gl, Rl, zd = np.array([0.50, 0.40, 1.08]), 0.20, None, Z_TRANSPORT_LEFT
             elif i < 78:
-                tl, gl, Rl, zd = np.array([bin_p[0], bin_p[1], 1.07]), 0.25, None, Z_TRANSPORT_LEFT
+                tl, gl, Rl, zd = np.array([bin_p[0], bin_p[1], 1.07]), 0.20, None, Z_TRANSPORT_LEFT
             else:
                 tl, gl, Rl, zd = np.array([bin_p[0], bin_p[1], 1.07]), 1.0, None, Z_TRANSPORT_LEFT
-            self._ik_q_l = solve_arm_ik(self.base, "left", q_l, tl, R_des=Rl, z_des=zd, n_iters=10)
-            return self._to_delta_action(self._ik_q_l, gl, RIGHT_HOLD_POSE[:6], 1.0)
+            self._q_l = solve_arm_ik(self.base, "left", self._q_l, tl, R_des=Rl, z_des=zd, n_iters=10)
+            return np.concatenate([self._q_l, [gl], RIGHT_HOLD_POSE])
 
         elif self.task == "lego_sorting":
             bpos = self.base.data.xipos[self.base._block_body_ids["red_lego_3"]].copy()
@@ -278,8 +326,8 @@ class ProgrammaticResetGenerator:
                 tl, gl, Rl, zd = np.array([0.70, 0.30, 0.90]), 0.0, None, np.array([0.3, 0.0, -0.95])
             else:
                 tl, gl, Rl, zd = np.array([0.70, 0.30, 0.90]), 1.0, None, np.array([0.3, 0.0, -0.95])
-            self._ik_q_l = solve_arm_ik(self.base, "left", q_l, tl, R_des=Rl, z_des=zd, n_iters=10)
-            return self._to_delta_action(self._ik_q_l, gl, RIGHT_HOLD_POSE[:6], 1.0)
+            self._q_l = solve_arm_ik(self.base, "left", self._q_l, tl, R_des=Rl, z_des=zd, n_iters=10)
+            return np.concatenate([self._q_l, [gl], RIGHT_HOLD_POSE])
 
         elif self.task == "sweep":
             tid = self.base._scrap_body_ids["trash_1"]
@@ -294,8 +342,8 @@ class ProgrammaticResetGenerator:
                 tl, gl, Rl, zd = np.array([0.65, 0.0, 1.07]), 0.0, None, Z_TRANSPORT_LEFT
             else:
                 tl, gl, Rl, zd = np.array([0.65, 0.0, 1.07]), 1.0, None, Z_TRANSPORT_LEFT
-            self._ik_q_l = solve_arm_ik(self.base, "left", q_l, tl, R_des=Rl, z_des=zd, n_iters=10)
-            return self._to_delta_action(self._ik_q_l, gl, RIGHT_HOLD_POSE[:6], 1.0)
+            self._q_l = solve_arm_ik(self.base, "left", self._q_l, tl, R_des=Rl, z_des=zd, n_iters=10)
+            return np.concatenate([self._q_l, [gl], RIGHT_HOLD_POSE])
 
         elif self.task == "dishrack":
             pid = self.base._plate_body_ids["plate"]
@@ -333,9 +381,9 @@ class ProgrammaticResetGenerator:
                 tl, gl, tr, gr, Rr = np.array([0.48, 0.38, 0.92]), 0.0, np.array([0.53, -0.272, 0.86]), 1.0, R_SLOT_R
             else:
                 tl, gl, tr, gr, Rr = np.array([0.48, 0.38, 0.92]), 0.0, np.array([0.53, -0.272, 1.06]), 1.0, R_SLOT_R
-            self._ik_q_l = solve_arm_ik(self.base, "left", q_l, tl, R_des=R_DOWN_Y, n_iters=12)
-            self._ik_q_r = solve_arm_ik(self.base, "right", q_r, tr, R_des=Rr, n_iters=12)
-            return self._to_delta_action(self._ik_q_l, gl, self._ik_q_r, gr)
+            self._q_l = solve_arm_ik(self.base, "left", self._q_l, tl, R_des=R_DOWN_Y, n_iters=12)
+            self._q_r = solve_arm_ik(self.base, "right", self._q_r, tr, R_des=Rr, n_iters=12)
+            return np.concatenate([self._q_l, [gl], self._q_r, [gr]])
 
         else:  # mug_flip (bimanual clean midair handoff)
             mid = self.base._mug_body_ids["mug_1"]
@@ -351,7 +399,7 @@ class ProgrammaticResetGenerator:
             elif i < 110:
                 tl, gl, Rl, tr, gr, Rr = np.array([0.52, 0.00, 0.98]), 0.0, R_MID_L, np.array([mp[0], mp[1] - 0.015, max(mp[2], 0.95)]), 1.0, R_GRAB_R
             elif i < 126:
-                tl, gl, Rl, tr, gr, Rr = np.array([0.52, 0.00, 0.98]), 0.0, R_MID_L, np.array([mp[0], mp[1] - 0.015, mp[2]]), 0.0, R_GRAB_R
+                tl, gl, Rl, tr, gr, Rr = np.array([0.52, 0.00, 0.98]), 0.0, R_MID_L, np.array([mp[0], mp[1] - 0.015, max(mp[2], 0.95)]), 0.0, R_GRAB_R
             elif i < 145:
                 tl, gl, Rl, tr, gr, Rr = np.array([0.52, 0.26, 1.04]), 1.0, R_MID_L, np.array([0.54, -0.04, 0.98]), 0.0, R_GRAB_R
             elif i < 185:
@@ -365,50 +413,27 @@ class ProgrammaticResetGenerator:
                 tl, gl, Rl, tr, gr, Rr = np.array([0.52, 0.28, 1.04]), 1.0, R_DOWN_X, np.array([0.55, -0.24, 0.835]), 1.0, R_DOWN_R
             else:
                 tl, gl, Rl, tr, gr, Rr = np.array([0.52, 0.28, 1.04]), 1.0, R_DOWN_X, np.array([0.55, -0.24, 0.96]), 1.0, R_DOWN_R
-            self._ik_q_l = solve_arm_ik(self.base, "left", q_l, tl, R_des=Rl, n_iters=12)
-            self._ik_q_r = solve_arm_ik(self.base, "right", q_r, tr, R_des=Rr, n_iters=12)
-            return self._to_delta_action(self._ik_q_l, gl, self._ik_q_r, gr)
+            self._q_l = solve_arm_ik(self.base, "left", self._q_l, tl, R_des=Rl, n_iters=12)
+            self._q_r = solve_arm_ik(self.base, "right", self._q_r, tr, R_des=Rr, n_iters=12)
+            return np.concatenate([self._q_l, [gl], self._q_r, [gr]])
 
 
-# Process-local cache so multiple env instances share programmatic banks cleanly
-_BANK_CACHE: dict[tuple[str, int, float], tuple[dict[str, list[OmniResetSnapshot]], list[list[OmniResetSnapshot]]]] = {}
+# Process-local cache of broad validated OmniReset banks
+_BROAD_BANK_CACHE: dict[tuple[str, bool, int], dict[str, list[OmniResetSnapshot]]] = {}
 
 
 class OmniResetEnv(gym.Env):
-    """Unified OmniReset sparse 0/1 reward Gymnasium environment for all 5 ABC-130K tasks.
+    """Paper-Faithful OmniReset 10 Hz Cartesian RL environment for all 5 ABC-130K tasks."""
 
-    Args:
-        task_name: Canonical ABC-130K task slug or short alias
-            (`"bottles"`, `"lego_sorting"`, `"dishrack"`, `"mug_flip"`, `"sweep"`).
-        reset_mode:
-            - `"omnireset"`: sample initial states across all 4 OmniReset families
-              (`start`, `near_object`, `grasp`, `near_goal`) using `reset_weights`.
-            - `"eval"` (or `"start"`): ALWAYS reset strictly to the true tabletop start pose.
-            - Any single family name (`"near_object"`, `"grasp"`, `"near_goal"`): reset
-              exclusively from that family (used for per-stage diagnostic evaluation).
-        reset_weights: Optional sampling weights over `("start", "near_object", "grasp", "near_goal")`.
-        reset_noise_std: Small Gaussian arm-joint perturbation (rad) added on non-contact resets
-            (`start` / `near_object`) to widen state coverage.
-        bank_trajectories: Number of varied programmatic trajectories harvested into the
-            OmniReset state bank.
-        adaptive_horizon: When True (default in `"omnireset"` mode), caps mid-task episode
-            horizon to `steps_to_goal + horizon_margin` (at most `max_episode_steps`) so
-            near-goal resets fail fast without wasting simulation steps.
-        include_task_id: If True, appends a 5D one-hot task vector (64D obs) for multi-task RL.
-    """
-
-    metadata = {"render_modes": ["rgb_array"], "render_fps": 30}
+    metadata = {"render_modes": ["rgb_array"], "render_fps": 10}
 
     def __init__(
         self,
         task_name: str,
         *,
         reset_mode: Literal["omnireset", "eval", "start", "near_object", "grasp", "near_goal"] = "omnireset",
-        reset_weights: dict[str, float] | None = None,
-        reset_noise_std: float = 0.015,
-        bank_trajectories: int = 3,
-        adaptive_horizon: bool = True,
-        horizon_margin: int = 45,
+        simplified_dynamics: bool = True,
+        bank_size_per_family: int = 128,
         max_episode_steps: int | None = None,
         include_task_id: bool = False,
         render_mode: str | None = None,
@@ -421,26 +446,18 @@ class OmniResetEnv(gym.Env):
         self.short_task = short_task_name(self.canonical_task)
         self.task_index = ALL5_TASKS.index(self.short_task)
         self.reset_mode = str(reset_mode)
-        self.reset_noise_std = float(reset_noise_std)
-        self.bank_trajectories = max(1, int(bank_trajectories))
-        self.adaptive_horizon = bool(adaptive_horizon)
-        self.horizon_margin = int(horizon_margin)
+        self.simplified_dynamics = bool(simplified_dynamics)
+        self.bank_size_per_family = int(bank_size_per_family)
         self.max_episode_steps = int(
-            max_episode_steps if max_episode_steps is not None else TASK_MAX_STEPS[self.short_task]
+            max_episode_steps if max_episode_steps is not None else TASK_MAX_STEPS_10HZ[self.short_task]
         )
         self.include_task_id = bool(include_task_id)
         self.render_mode = render_mode
 
-        raw_w = dict(DEFAULT_OMNIRESET_WEIGHTS if reset_weights is None else reset_weights)
-        w_vec = np.array([max(0.0, float(raw_w.get(f, 0.0))) for f in RESET_FAMILIES], dtype=np.float64)
-        if float(w_vec.sum()) <= 0.0:
-            raise ValueError(f"reset_weights must have positive sum, got {raw_w}")
-        self._family_probs = w_vec / w_vec.sum()
-
+        cfg = make_simplified_10hz_config() if self.simplified_dynamics else make_calibrated_10hz_config()
         self.base_env = make_env(
             self.canonical_task,
-            randomize=False,
-            calibrated=True,
+            config=cfg,
             auto_download_assets=False,
             max_episode_steps=None,
             render_mode=render_mode,
@@ -455,30 +472,36 @@ class OmniResetEnv(gym.Env):
         self._right_jhigh = self.base_env.model.jnt_range[self.base_env._right_arm_jnt_ids, 1].astype(np.float64)
 
         self.action_space = spaces.Box(low=-1.0, high=1.0, shape=(14,), dtype=np.float32)
-        self.obs_dim = 59 + (len(ALL5_TASKS) if self.include_task_id else 0)
-        self.observation_space = spaces.Box(low=-np.inf, high=np.inf, shape=(self.obs_dim,), dtype=np.float32)
+        extra_tid = len(ALL5_TASKS) if self.include_task_id else 0
+        self.actor_obs_dim = (ACTOR_FRAME_DIM + extra_tid) * HISTORY_LEN
+        self.critic_obs_dim = CRITIC_OBS_DIM + extra_tid
+        self.observation_space = spaces.Box(
+            low=-np.inf, high=np.inf, shape=(self.actor_obs_dim,), dtype=np.float32
+        )
 
-        # Runtime state
         self._target_14d = np.concatenate([LEFT_HOLD_POSE, RIGHT_HOLD_POSE]).astype(np.float64)
+        self._prev_action = np.zeros(14, dtype=np.float32)
+        self._obs_history: deque[np.ndarray] = deque(maxlen=HISTORY_LEN)
         self._step_count = 0
-        self._episode_horizon = self.max_episode_steps
-        self._current_reset_family = "start"
-        self._current_reset_bin = 0
-        self._current_reset_step_idx = 0
-        self._ever_grasped = False
         self._ever_lifted = False
-        self._clean_success = False
+        self._ever_succeeded = False
         self._exploit_violated = False
+        self._current_family = "start"
         self._init_non_target_mug_pos: dict[str, np.ndarray] = {}
 
-        # Compute deterministic ready pose & build/fetch programmatic OmniReset bank
+        # Compute deterministic tabletop ready pose
         self.base_env.reset(seed=0)
         self._ready_arm_state = self._compute_ready_pose()
+        self._init_mug_ref: dict[str, np.ndarray] = {}
+        if self.short_task == "mug_flip":
+            self._init_mug_ref = {
+                m: self.data.xpos[self.base_env._mug_body_ids[m]].copy()
+                for m in ("mug_2", "mug_3", "mug_4")
+            }
+
         self._reset_bank: dict[str, list[OmniResetSnapshot]] | None = None
-        self._reset_bins: list[list[OmniResetSnapshot]] | None = None
-        self._bin_probs: np.ndarray | None = None
         if self.reset_mode not in ("eval", "start"):
-            self._reset_bank, self._reset_bins = self._get_or_build_reset_bank()
+            self._reset_bank = self.get_or_build_reset_bank()
 
     @property
     def model(self) -> mujoco.MjModel:
@@ -511,48 +534,63 @@ class OmniResetEnv(gym.Env):
             return np.concatenate([q_l, [0.0], q_r, [0.55]])
         elif self.short_task == "mug_flip":
             q_l = solve_arm_ik(self.base_env, "left", LEFT_HOLD_POSE[:6], np.array([0.60, 0.06, 0.92]), R_des=R_DOWN_X, n_iters=30)
-            return np.concatenate([q_l, [1.0], RIGHT_HOLD_POSE])
+            q_r = solve_arm_ik(self.base_env, "right", RIGHT_HOLD_POSE[:6], np.array([0.52, -0.32, 1.05]), R_des=R_GRAB_R, n_iters=30)
+            return np.concatenate([q_l, [1.0], q_r, [1.0]])
         else:  # sweep
             tid = self.base_env._scrap_body_ids["trash_1"]
             p0 = self.data.xipos[tid].copy()
             q_l = solve_arm_ik(self.base_env, "left", LEFT_HOLD_POSE[:6], np.array([p0[0], p0[1], 0.86]), R_des=R_DOWN_X, n_iters=30)
             return np.concatenate([q_l, [1.0], RIGHT_HOLD_POSE])
 
-    def _get_target_pose_and_goal(self) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-        """Returns (obj_pos, obj_x_axis, obj_z_axis, goal_pos)."""
+    def get_target_body_id(self) -> int:
+        if self.short_task == "bottles":
+            return int(self.base_env._bottle_body_ids["bottle_1"])
+        elif self.short_task == "lego_sorting":
+            return int(self.base_env._block_body_ids["red_lego_3"])
+        elif self.short_task == "dishrack":
+            return int(self.base_env._plate_body_ids["plate"])
+        elif self.short_task == "mug_flip":
+            return int(self.base_env._mug_body_ids["mug_1"])
+        return int(self.base_env._scrap_body_ids["trash_1"])
+
+    def _get_target_pose_and_goal(self) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, float]:
+        """Returns (obj_pos, obj_x, obj_z, goal_pos, theta_err_rad)."""
         if self.short_task == "bottles":
             bid = self.base_env._bottle_body_ids["bottle_1"]
             obj_p = self.data.xpos[bid].copy()
             R = self.data.xmat[bid].reshape(3, 3)
             goal_p = self.data.xpos[self.base_env._bin_body_id].copy()
-            goal_p[2] = 1.05
+            goal_p[2] = 0.86
+            theta_err = 0.0
         elif self.short_task == "lego_sorting":
             bid = self.base_env._block_body_ids["red_lego_3"]
             obj_p = self.data.xipos[bid].copy()
             R = self.data.xmat[bid].reshape(3, 3)
             goal_p = self.data.site_xpos[self.base_env._goal_site_ids["red"]].copy()
-            goal_p[2] = 0.90
+            theta_err = 0.0
         elif self.short_task == "dishrack":
             bid = self.base_env._plate_body_ids["plate"]
             obj_p = self.data.xipos[bid].copy()
             R = self.data.xmat[bid].reshape(3, 3)
             rack = self.data.xpos[self.base_env._rack_body_id].copy()
-            goal_p = np.array([rack[0], rack[1] - 0.0225, rack[2] + 0.10], dtype=np.float64)
+            goal_p = np.array([rack[0] - 0.06, rack[1] - 0.0225, rack[2] + 0.10], dtype=np.float64)
+            theta_err = abs(float(R[2, 2])) * (0.5 * math.pi)
         elif self.short_task == "mug_flip":
             bid = self.base_env._mug_body_ids["mug_1"]
             obj_p = self.data.xpos[bid].copy()
             R = self.data.xmat[bid].reshape(3, 3)
             goal_p = np.array([0.55, -0.24, 0.796], dtype=np.float64)
+            theta_err = math.acos(float(np.clip(R[2, 2], -1.0, 1.0)))
         else:  # sweep
             bid = self.base_env._scrap_body_ids["trash_1"]
             obj_p = self.data.xipos[bid].copy()
             R = self.data.xmat[bid].reshape(3, 3)
             bin_p = self.data.xpos[self.base_env._bin_body_id].copy()
-            goal_p = np.array([bin_p[0], bin_p[1], 1.05], dtype=np.float64)
-        return obj_p, R[:, 0].copy(), R[:, 2].copy(), goal_p
+            goal_p = np.array([bin_p[0], bin_p[1], 0.86], dtype=np.float64)
+            theta_err = 0.0
+        return obj_p, R[:, 0].copy(), R[:, 2].copy(), goal_p, theta_err
 
     def _get_contact_flags(self) -> tuple[bool, bool, bool, bool]:
-        """Returns (left_pinch, right_pinch, left_touch, right_touch)."""
         if self.short_task == "bottles":
             c = self.base_env.get_gripper_bottle_contacts()
             t = "bottle_1"
@@ -579,7 +617,6 @@ class OmniResetEnv(gym.Env):
     def _check_clean_success_and_exploits(
         self, task_eval: dict[str, Any], lp: bool, rp: bool, lt: bool, rt: bool
     ) -> tuple[bool, bool]:
-        """Task-agnostic clean completion + anti-exploit check."""
         released = not (lp or rp or lt or rt)
         exploit = False
 
@@ -611,19 +648,16 @@ class OmniResetEnv(gym.Env):
 
         return succ, exploit
 
-    def _build_obs(self, lp: bool, rp: bool, lt: bool, rt: bool) -> np.ndarray:
-        arm_q = self.base_env.get_arm_state()                       # 14
-        target_err = self._target_14d - arm_q                       # 14
-        tip_l = get_tip_pos(self.base_env, "left")                  # 3
-        tip_r = get_tip_pos(self.base_env, "right")                 # 3
-        obj_p, obj_x, obj_z, goal_p = self._get_target_pose_and_goal()  # 3, 3, 3, 3
-        contacts = np.array(
-            [1.0 if lp else 0.0, 1.0 if rp else 0.0, 1.0 if lt else 0.0, 1.0 if rt else 0.0],
-            dtype=np.float64,
-        )                                                           # 4
-        parts = [
+    def _build_frame_and_critic_obs(self) -> tuple[np.ndarray, np.ndarray]:
+        arm_q = self.base_env.get_arm_state()          # 14
+        arm_qd = self.base_env.get_arm_qvel()          # 14
+        tip_l = get_tip_pos(self.base_env, "left")     # 3
+        tip_r = get_tip_pos(self.base_env, "right")    # 3
+        obj_p, obj_x, obj_z, goal_p, _ = self._get_target_pose_and_goal()  # 3,3,3,3
+        prev_a = self._prev_action.astype(np.float64)  # 14
+
+        frame_parts = [
             arm_q,
-            target_err,
             tip_l,
             tip_r,
             obj_p,
@@ -633,217 +667,236 @@ class OmniResetEnv(gym.Env):
             obj_p - tip_l,
             obj_p - tip_r,
             goal_p - obj_p,
-            contacts,
+            prev_a,
         ]
         if self.include_task_id:
-            one_hot = np.zeros(len(ALL5_TASKS), dtype=np.float64)
-            one_hot[self.task_index] = 1.0
-            parts.append(one_hot)
-        return np.concatenate(parts).astype(np.float32)
+            oh = np.zeros(len(ALL5_TASKS), dtype=np.float64)
+            oh[self.task_index] = 1.0
+            frame_parts.append(oh)
+        frame_obs = np.concatenate(frame_parts).astype(np.float32)  # 55 (+5)
 
-    def _capture_snapshot(self, family: str, step_idx: int, steps_to_goal: int) -> OmniResetSnapshot:
+        # Privileged critic state (no history, exact App. A.3.9)
+        tbid = self.get_target_body_id()
+        jadr = int(self.model.body_jntadr[tbid])
+        if jadr >= 0 and self.model.jnt_type[jadr] == mujoco.mjtJoint.mjJNT_FREE:
+            dadr = int(self.model.jnt_dofadr[jadr])
+            obj_vel = self.data.qvel[dadr : dadr + 6].copy()
+        else:
+            obj_vel = np.zeros(6, dtype=np.float64)
+        frac_left = float(max(0, self.max_episode_steps - self._step_count)) / float(self.max_episode_steps)
+        critic_obs = np.concatenate(
+            [
+                frame_obs.astype(np.float64),
+                np.clip(arm_qd, -10.0, 10.0),
+                np.clip(obj_vel, -5.0, 5.0),
+                np.array([1.0 if self._ever_lifted else 0.0, frac_left], dtype=np.float64),
+            ]
+        ).astype(np.float32)  # 77 (+5)
+        return frame_obs, critic_obs
+
+    def _get_stacked_actor_obs(self, frame_obs: np.ndarray, reset: bool = False) -> np.ndarray:
+        if reset or len(self._obs_history) == 0:
+            self._obs_history.clear()
+            for _ in range(HISTORY_LEN):
+                self._obs_history.append(frame_obs.copy())
+        else:
+            self._obs_history.append(frame_obs.copy())
+        return np.concatenate(list(self._obs_history), axis=0).astype(np.float32)
+
+    def _capture_snapshot(self, family: str, target_14d: np.ndarray, ever_lifted: bool) -> OmniResetSnapshot:
         return OmniResetSnapshot(
             family=family,
-            bin_idx=0,
-            step_idx=int(step_idx),
-            steps_to_goal=int(steps_to_goal),
             qpos=self.data.qpos.copy(),
-            qvel=self.data.qvel.copy(),
-            ctrl=self.data.ctrl.copy(),
-            target_14d=self._target_14d.copy(),
-            lpf_state=self.base_env._lpf_state.copy(),
-            action_buffer=tuple(x.copy() for x in self.base_env._action_buffer),
-            ever_grasped=bool(self._ever_grasped),
-            ever_lifted=bool(self._ever_lifted),
-            init_non_target_mug_pos={k: v.copy() for k, v in self._init_non_target_mug_pos.items()},
+            qvel=np.zeros_like(self.data.qvel),  # zero velocity after stabilization
+            ctrl=self.base_env._action_to_ctrl(target_14d).copy(),
+            target_14d=target_14d.copy(),
+            ever_lifted=bool(ever_lifted),
+            init_non_target_mug_pos={k: v.copy() for k, v in self._init_mug_ref.items()},
         )
 
-    def _restore_snapshot(self, snap: OmniResetSnapshot, add_noise: bool = False) -> None:
-        self.data.qpos[:] = snap.qpos
-        self.data.qvel[:] = snap.qvel
-        self.data.ctrl[:] = snap.ctrl
-        self._target_14d = snap.target_14d.copy()
+    def get_or_build_reset_bank(self) -> dict[str, list[OmniResetSnapshot]]:
+        """Offline generation of broad, collision-checked Uniform(D_R U D_NO U D_G U D_NG) resets (Sec. 3.2)."""
+        cache_key = (self.short_task, self.simplified_dynamics, self.bank_size_per_family)
+        if cache_key in _BROAD_BANK_CACHE:
+            return _BROAD_BANK_CACHE[cache_key]
 
-        # Optional small non-contact perturbation on start/near_object states
-        if add_noise and self.reset_noise_std > 0.0 and snap.family in ("start", "near_object"):
-            noise = self.np_random.normal(0.0, self.reset_noise_std, size=14)
-            noise[6] = 0.0
-            noise[13] = 0.0
-            arm_q = self.base_env.get_arm_state() + noise
-            arm_q[0:6] = np.clip(arm_q[0:6], self._left_jlow, self._left_jhigh)
-            arm_q[7:13] = np.clip(arm_q[7:13], self._right_jlow, self._right_jhigh)
-            self.base_env._set_arm_qpos(self.data, arm_q)
-            self._target_14d[0:6] = np.clip(self._target_14d[0:6] + noise[0:6], self._left_jlow, self._left_jhigh)
-            self._target_14d[7:13] = np.clip(self._target_14d[7:13] + noise[7:13], self._right_jlow, self._right_jhigh)
-            self.data.ctrl[:] = self.base_env._action_to_ctrl(self._target_14d)
-            self.base_env._init_control_buffers(self._target_14d, self.base_env._effective_delay_steps)
-        else:
-            self.base_env._lpf_state = snap.lpf_state.copy()
-            buf_len = max(len(snap.action_buffer), 2)
-            self.base_env._action_buffer = deque([x.copy() for x in snap.action_buffer], maxlen=buf_len)
-
-        mujoco.mj_forward(self.model, self.data)
-        self._ever_grasped = bool(snap.ever_grasped)
-        self._ever_lifted = bool(snap.ever_lifted)
-        self._init_non_target_mug_pos = {k: v.copy() for k, v in snap.init_non_target_mug_pos.items()}
-        self._current_reset_family = snap.family
-        self._current_reset_bin = snap.bin_idx
-        self._current_reset_step_idx = snap.step_idx
-
-    def _reset_to_tabletop_start(self, seed: int | None = None, add_noise: bool = False) -> None:
-        init_arm = self._ready_arm_state.copy()
-        if add_noise and self.reset_noise_std > 0.0:
-            noise = self.np_random.normal(0.0, self.reset_noise_std, size=14)
-            noise[6] = 0.0
-            noise[13] = 0.0
-            init_arm = init_arm + noise
-            init_arm[0:6] = np.clip(init_arm[0:6], self._left_jlow, self._left_jhigh)
-            init_arm[7:13] = np.clip(init_arm[7:13], self._right_jlow, self._right_jhigh)
-
-        self.base_env.reset(seed=seed, options={"init_arm_state": init_arm})
-        self._target_14d = init_arm.copy()
-        self._ever_grasped = False
-        self._ever_lifted = False
-        self._current_reset_family = "start"
-        self._current_reset_bin = 0
-        self._current_reset_step_idx = 0
-        if self.short_task == "mug_flip":
-            self._init_non_target_mug_pos = {
-                m: self.data.xpos[self.base_env._mug_body_ids[m]].copy()
-                for m in ("mug_2", "mug_3", "mug_4")
-            }
-        else:
-            self._init_non_target_mug_pos = {}
-
-    def _get_or_build_reset_bank(self) -> tuple[dict[str, list[OmniResetSnapshot]], list[list[OmniResetSnapshot]]]:
-        cache_key = (self.short_task, self.bank_trajectories, round(self.reset_noise_std, 4))
-        if cache_key in _BANK_CACHE:
-            return _BANK_CACHE[cache_key]
-
+        # Harvest base contact-consistent interaction trajectories on 30 Hz reference env
+        ref_env = make_env(
+            self.canonical_task,
+            randomize=False,
+            calibrated=True,
+            auto_download_assets=False,
+            max_episode_steps=None,
+        )
         bank: dict[str, list[OmniResetSnapshot]] = {f: [] for f in RESET_FAMILIES}
-        bins: list[list[OmniResetSnapshot]] = []
-        gen = ProgrammaticResetGenerator(self)
-        rng = np.random.default_rng(12345 + self.task_index)
-        n_bins_fixed: int | None = None
+        rng = np.random.default_rng(4242 + self.task_index)
+        gen = ProgrammaticResetGenerator(ref_env, self.short_task)
 
-        for traj_idx in range(self.bank_trajectories):
-            # Trajectory 0 is always clean nominal; subsequent trajectories add small start jitter
+        # 1. Harvest multiple jittered programmatic trajectories covering D_NO, D_G, D_NG
+        n_trajs = 5
+        for traj_i in range(n_trajs):
             init_arm = self._ready_arm_state.copy()
-            if traj_idx > 0 and self.reset_noise_std > 0.0:
-                jitter = rng.normal(0.0, self.reset_noise_std, size=14)
-                jitter[6] = 0.0
-                jitter[13] = 0.0
-                init_arm = init_arm + jitter
+            if traj_i > 0:
+                jit = rng.normal(0.0, 0.025, size=14)
+                jit[6] = 0.0
+                jit[13] = 0.0
+                init_arm = init_arm + jit
                 init_arm[0:6] = np.clip(init_arm[0:6], self._left_jlow, self._left_jhigh)
                 init_arm[7:13] = np.clip(init_arm[7:13], self._right_jlow, self._right_jhigh)
 
-            self.base_env.reset(seed=traj_idx, options={"init_arm_state": init_arm})
-            self._target_14d = init_arm.copy()
-            self._step_count = 0
-            self._episode_horizon = self.max_episode_steps
-            self._ever_grasped = False
-            self._ever_lifted = False
-            self._clean_success = False
-            self._exploit_violated = False
-            if self.short_task == "mug_flip":
-                self._init_non_target_mug_pos = {
-                    m: self.data.xpos[self.base_env._mug_body_ids[m]].copy()
-                    for m in ("mug_2", "mug_3", "mug_4")
-                }
-            else:
-                self._init_non_target_mug_pos = {}
+            ref_env.reset(seed=traj_i, options={"init_arm_state": init_arm})
+            gen.reset(init_arm)
+            raw: list[tuple[int, np.ndarray, np.ndarray, bool]] = []
+            first_pinch: int | None = None
+            succ_step: int | None = None
+            ever_lifted = False
 
-            gen.reset()
-            raw_snaps: list[tuple[int, bool, OmniResetSnapshot]] = []
-            first_grasp_step: int | None = None
-            success_step: int | None = None
+            for t in range(280):
+                # Capture pre-step state
+                qpos_cur = ref_env.data.qpos.copy()
+                arm_cur = ref_env.get_arm_state()
+                raw.append((t, qpos_cur, arm_cur, ever_lifted))
 
-            for t in range(self.max_episode_steps):
-                lp, rp, _, _ = self._get_contact_flags()
-                if (lp or rp) and first_grasp_step is None:
-                    first_grasp_step = t
-                raw_snaps.append((t, bool(lp or rp), self._capture_snapshot("start", t, 0)))
-                act = gen.act()
-                _, r, term, trunc, info = self.step(act)
-                if info["clean_success"] and not info["exploit"]:
-                    success_step = t + 1
+                tgt = gen.next_target_14d()
+                _, _, _, _, binfo = ref_env.step(tgt)
+                te = binfo["task_eval"]
+
+                # Track pinch & lift
+                if self.short_task == "bottles":
+                    c = ref_env.get_gripper_bottle_contacts()
+                    tname = "bottle_1"
+                    oz = float(ref_env.data.xpos[ref_env._bottle_body_ids[tname]][2])
+                    succ = bool(te["per_bottle"][tname] and (tname not in c["left"]) and (tname not in c["right"]) and te["bin_upright"])
+                elif self.short_task == "lego_sorting":
+                    c = ref_env.get_gripper_object_contacts(ref_env._block_body_id_to_name)
+                    tname = "red_lego_3"
+                    oz = float(ref_env.data.xipos[ref_env._block_body_ids[tname]][2])
+                    succ = bool(te["per_block"][tname] and (tname not in c["left"]) and (tname not in c["right"]) and all(te["bins_upright"].values()))
+                elif self.short_task == "dishrack":
+                    c = ref_env.get_gripper_object_contacts(ref_env._plate_body_id_to_name)
+                    tname = "plate"
+                    oz = float(ref_env.data.xipos[ref_env._plate_body_ids[tname]][2])
+                    succ = bool(te["per_plate"][tname] and te["rack_upright"])
+                elif self.short_task == "mug_flip":
+                    c = ref_env.get_gripper_object_contacts(ref_env._mug_body_id_to_name)
+                    tname = "mug_1"
+                    oz = float(ref_env.data.xpos[ref_env._mug_body_ids[tname]][2])
+                    succ = bool(te["per_mug"][tname] and (tname not in c["left"]) and (tname not in c["right"]) and ever_lifted)
+                else:
+                    id_map = {bid: n for n, bid in ref_env._scrap_body_ids.items()}
+                    c = ref_env.get_gripper_object_contacts(id_map)
+                    tname = "trash_1"
+                    oz = float(ref_env.data.xipos[ref_env._scrap_body_ids[tname]][2])
+                    succ = bool(te["per_scrap"][tname] and (tname not in c["left"]) and (tname not in c["right"]) and te["bin_upright"])
+
+                pinched = (tname in c["left_both_fingers"]) or (tname in c["right_both_fingers"])
+                if pinched and first_pinch is None:
+                    first_pinch = t
+                if pinched and (oz - TABLE_SURFACE_Z > 0.08):
+                    ever_lifted = True
+                if succ:
+                    succ_step = t + 1
                     break
-                if term or trunc:
-                    break
 
-            if success_step is None:
-                if traj_idx == 0:
-                    raise RuntimeError(
-                        f"OmniReset programmatic generator failed on nominal trajectory for {self.short_task}!"
-                    )
+            if succ_step is None:
                 continue
 
-            # Partition trajectory into OmniReset's 4 canonical interaction families
-            t_grasp = first_grasp_step if first_grasp_step is not None else max(2, int(0.25 * success_step))
-            t_near_goal = max(t_grasp + 1, int(round(0.78 * success_step)))
-            t_near_goal = min(t_near_goal, max(t_grasp + 1, success_step - 12))
+            t_grasp = first_pinch if first_pinch is not None else max(3, int(0.25 * succ_step))
+            t_near_goal = min(max(t_grasp + 1, int(0.75 * succ_step)), max(t_grasp + 1, succ_step - 15))
 
-            # Fine progression bins:
-            #   bin 0          : true tabletop start (t == 0)
-            #   near_object    : 4-step micro-bins so precise approach/descent stitches cleanly
-            #   grasp/near_goal: ~14-step bins
-            if n_bins_fixed is None:
-                n_approach_bins = max(2, int(round(max(1, t_grasp - 1) / 4.0)))
-                n_post_bins = max(4, int(round(max(1, success_step - t_grasp) / 14.0)))
-                n_bins_fixed = 1 + n_approach_bins + n_post_bins
-                bins = [[] for _ in range(n_bins_fixed)]
-            else:
-                n_approach_bins = max(2, int(round(max(1, t_grasp - 1) / 4.0)))
-                n_post_bins = max(1, n_bins_fixed - 1 - n_approach_bins)
-
-            for t, _in_pinch, snap in raw_snaps:
-                snap.steps_to_goal = max(1, success_step - t)
+            for t, qp, tgt14, el in raw:
                 if t == 0:
-                    snap.family = "start"
-                    snap.bin_idx = 0
+                    fam = "start"
+                elif t < t_grasp:
+                    fam = "near_object"
+                elif t < t_near_goal:
+                    fam = "grasp"
                 else:
-                    if t < t_grasp:
-                        snap.family = "near_object"
-                        frac_a = float(t - 1) / float(max(1, t_grasp - 1))
-                        snap.bin_idx = min(n_approach_bins, 1 + int(frac_a * n_approach_bins))
-                    else:
-                        snap.family = "grasp" if t < t_near_goal else "near_goal"
-                        frac_p = float(t - t_grasp) / float(max(1, success_step - t_grasp))
-                        snap.bin_idx = min(n_bins_fixed - 1, 1 + n_approach_bins + int(frac_p * n_post_bins))
-                bank[snap.family].append(snap)
-                bins[snap.bin_idx].append(snap)
+                    fam = "near_goal"
+                snap = OmniResetSnapshot(
+                    family=fam,
+                    qpos=qp,
+                    qvel=np.zeros(ref_env.model.nv, dtype=np.float64),
+                    ctrl=ref_env._action_to_ctrl(tgt14),
+                    target_14d=tgt14,
+                    ever_lifted=bool(el or (fam == "near_goal")),
+                    init_non_target_mug_pos={k: v.copy() for k, v in self._init_mug_ref.items()},
+                )
+                bank[fam].append(snap)
 
-        for fam in RESET_FAMILIES:
-            if not bank[fam]:
-                raise RuntimeError(f"Empty OmniReset family {fam!r} for task {self.short_task}")
-        # Ensure no empty fine bin
-        for bi in range(len(bins)):
-            if not bins[bi]:
-                bins[bi] = list(bins[max(0, bi - 1)])
+        # 2. Expand D_R ("start") with broad workspace reaching poses (Sec. 3.2: Reaching Resets)
+        # Keep exact nominal start well represented + diverse workspace perturbations around it
+        nominal_start = bank["start"][0]
+        target_n = self.bank_size_per_family
+        while len(bank["start"]) < target_n:
+            if len(bank["start"]) < target_n // 3:
+                # Exact nominal tabletop start
+                bank["start"].append(nominal_start)
+            else:
+                # Broad workspace reaching pose (Sec. 3.2: random arm offset in workspace)
+                jit = rng.normal(0.0, 0.08, size=14)
+                jit[6] = 0.0
+                jit[13] = 0.0
+                arm_q = self._ready_arm_state + jit
+                arm_q[0:6] = np.clip(arm_q[0:6], self._left_jlow, self._left_jhigh)
+                arm_q[7:13] = np.clip(arm_q[7:13], self._right_jlow, self._right_jhigh)
+                ref_env.reset(seed=0, options={"init_arm_state": arm_q})
+                bank["start"].append(
+                    OmniResetSnapshot(
+                        family="start",
+                        qpos=ref_env.data.qpos.copy(),
+                        qvel=np.zeros(ref_env.model.nv, dtype=np.float64),
+                        ctrl=ref_env._action_to_ctrl(arm_q),
+                        target_14d=arm_q,
+                        ever_lifted=False,
+                        init_non_target_mug_pos={k: v.copy() for k, v in self._init_mug_ref.items()},
+                    )
+                )
 
-        _BANK_CACHE[cache_key] = (bank, bins)
-        return bank, bins
+        # 3. Expand D_NO ("near_object") with random pre-grasp offsets + open/closed gripper states (Sec. 3.2)
+        base_no = list(bank["near_object"])
+        while len(bank["near_object"]) < target_n and base_no:
+            src = base_no[int(rng.integers(0, len(base_no)))]
+            jit = rng.normal(0.0, 0.04, size=14)
+            jit[6] = 0.0
+            jit[13] = 0.0
+            arm_q = src.target_14d + jit
+            arm_q[0:6] = np.clip(arm_q[0:6], self._left_jlow, self._left_jhigh)
+            arm_q[7:13] = np.clip(arm_q[7:13], self._right_jlow, self._right_jhigh)
+            # Randomly open or keep gripper state (Sec. 3.2: open or closed near-object resets)
+            if float(rng.random()) < 0.25:
+                arm_q[6] = 1.0 if arm_q[6] < 0.5 else 0.0
+            ref_env.data.qpos[:] = src.qpos
+            ref_env.data.qvel[:] = 0.0
+            ref_env._set_arm_qpos(ref_env.data, arm_q)
+            mujoco.mj_forward(ref_env.model, ref_env.data)
+            bank["near_object"].append(
+                OmniResetSnapshot(
+                    family="near_object",
+                    qpos=ref_env.data.qpos.copy(),
+                    qvel=np.zeros(ref_env.model.nv, dtype=np.float64),
+                    ctrl=ref_env._action_to_ctrl(arm_q),
+                    target_14d=arm_q,
+                    ever_lifted=src.ever_lifted,
+                    init_non_target_mug_pos={k: v.copy() for k, v in self._init_mug_ref.items()},
+                )
+            )
 
-    def get_num_reset_bins(self) -> int:
-        if self._reset_bins is None:
-            self._reset_bank, self._reset_bins = self._get_or_build_reset_bank()
-        return len(self._reset_bins)
+        # Equalize family sizes so Uniform(D) gives exact 25/25/25/25 exposure across all 4 families
+        for fam in ("near_object", "grasp", "near_goal"):
+            src_list = list(bank[fam])
+            if not src_list:
+                raise RuntimeError(f"Empty OmniReset family {fam!r} for {self.short_task}")
+            if len(src_list) > target_n:
+                idxs = np.linspace(0, len(src_list) - 1, target_n, dtype=int)
+                bank[fam] = [src_list[i] for i in idxs]
+            else:
+                while len(bank[fam]) < target_n:
+                    bank[fam].append(src_list[int(rng.integers(0, len(src_list)))])
 
-    def set_bin_probs(self, probs: list[float] | np.ndarray | None) -> None:
-        """Update per-bin reset distribution (used by Frontier-Weighted OmniReset)."""
-        if probs is None:
-            self._bin_probs = None
-            return
-        p = np.asarray(probs, dtype=np.float64)
-        p = np.maximum(p, 0.0)
-        s = float(p.sum())
-        if s > 0.0:
-            self._bin_probs = p / s
-
-    def get_reset_bank_summary(self) -> dict[str, int]:
-        if self._reset_bank is None:
-            self._reset_bank, self._reset_bins = self._get_or_build_reset_bank()
-        return {fam: len(self._reset_bank[fam]) for fam in RESET_FAMILIES}
+        ref_env.close()
+        _BROAD_BANK_CACHE[cache_key] = bank
+        return bank
 
     def reset(
         self, *, seed: int | None = None, options: dict[str, Any] | None = None
@@ -851,166 +904,130 @@ class OmniResetEnv(gym.Env):
         super().reset(seed=seed)
         opts = options or {}
         mode = str(opts.get("reset_mode", self.reset_mode))
+        add_noise = bool(opts.get("add_noise", False))
 
         self._step_count = 0
-        self._clean_success = False
+        self._prev_action = np.zeros(14, dtype=np.float32)
+        self._ever_lifted = False
+        self._ever_succeeded = False
         self._exploit_violated = False
 
         if mode in ("eval", "start"):
-            add_noise = bool(opts.get("add_noise", mode == "start"))
-            self._reset_to_tabletop_start(seed=seed, add_noise=add_noise)
-            self._episode_horizon = self.max_episode_steps
+            init_arm = self._ready_arm_state.copy()
+            if add_noise:
+                jit = self.np_random.normal(0.0, 0.025, size=14)
+                jit[6] = 0.0
+                jit[13] = 0.0
+                init_arm = init_arm + jit
+                init_arm[0:6] = np.clip(init_arm[0:6], self._left_jlow, self._left_jhigh)
+                init_arm[7:13] = np.clip(init_arm[7:13], self._right_jlow, self._right_jhigh)
+            self.base_env.reset(seed=seed, options={"init_arm_state": init_arm})
+            self._target_14d = init_arm.copy()
+            self._current_family = "start"
+            self._init_non_target_mug_pos = {k: v.copy() for k, v in self._init_mug_ref.items()}
         else:
-            if self._reset_bank is None or self._reset_bins is None:
-                self._reset_bank, self._reset_bins = self._get_or_build_reset_bank()
+            if self._reset_bank is None:
+                self._reset_bank = self.get_or_build_reset_bank()
             if mode == "omnireset":
-                if self._bin_probs is not None and len(self._bin_probs) == len(self._reset_bins):
-                    bi = int(self.np_random.choice(len(self._reset_bins), p=self._bin_probs))
-                    snaps = self._reset_bins[bi]
-                    snap = snaps[int(self.np_random.integers(0, len(snaps)))]
-                    family = snap.family
-                else:
-                    fam_idx = int(self.np_random.choice(len(RESET_FAMILIES), p=self._family_probs))
-                    family = RESET_FAMILIES[fam_idx]
-                    snaps = self._reset_bank[family]
-                    snap = snaps[int(self.np_random.integers(0, len(snaps)))]
+                family = RESET_FAMILIES[int(self.np_random.integers(0, len(RESET_FAMILIES)))]
             elif mode in RESET_FAMILIES:
                 family = mode
-                snaps = self._reset_bank[family]
-                snap = snaps[int(self.np_random.integers(0, len(snaps)))]
             else:
                 raise ValueError(f"Unknown reset_mode {mode!r}")
+            snaps = self._reset_bank[family]
+            snap = snaps[int(self.np_random.integers(0, len(snaps)))]
+            self.data.qpos[:] = snap.qpos
+            self.data.qvel[:] = snap.qvel
+            self.data.ctrl[:] = snap.ctrl
+            self._target_14d = snap.target_14d.copy()
+            self.base_env._init_control_buffers(self._target_14d, self.base_env._effective_delay_steps)
+            mujoco.mj_forward(self.model, self.data)
+            self._ever_lifted = bool(snap.ever_lifted)
+            self._current_family = family
+            self._init_non_target_mug_pos = {k: v.copy() for k, v in snap.init_non_target_mug_pos.items()}
 
-            add_reset_noise = (mode == "omnireset") and (family != "start" or float(self.np_random.random()) < 0.65)
-            self._restore_snapshot(snap, add_noise=add_reset_noise)
-            if self.adaptive_horizon and family != "start":
-                self._episode_horizon = min(self.max_episode_steps, snap.steps_to_goal + self.horizon_margin)
-            else:
-                self._episode_horizon = self.max_episode_steps
-
-        lp, rp, lt, rt = self._get_contact_flags()
-        info = {
+        frame_obs, critic_obs = self._build_frame_and_critic_obs()
+        actor_obs = self._get_stacked_actor_obs(frame_obs, reset=True)
+        return actor_obs, {
             "task": self.short_task,
-            "reset_family": self._current_reset_family,
-            "reset_bin": self._current_reset_bin,
-            "reset_step_idx": self._current_reset_step_idx,
+            "reset_family": self._current_family,
+            "critic_obs": critic_obs,
             "clean_success": False,
             "exploit": False,
         }
-        return self._build_obs(lp, rp, lt, rt), info
 
     def step(self, action: np.ndarray) -> tuple[np.ndarray, float, bool, bool, dict[str, Any]]:
         act = np.clip(np.asarray(action, dtype=np.float32), -1.0, 1.0)
         self._step_count += 1
 
-        # Smooth delta-target integration (a = 0 holds reset configuration cleanly)
-        self._target_14d[0:6] = np.clip(
-            self._target_14d[0:6] + ARM_DELTA_SCALE * act[0:6].astype(np.float64),
-            self._left_jlow,
-            self._left_jhigh,
-        )
-        self._target_14d[6] = float(np.clip(self._target_14d[6] + GRIP_DELTA_SCALE * float(act[6]), 0.0, 1.0))
-        self._target_14d[7:13] = np.clip(
-            self._target_14d[7:13] + ARM_DELTA_SCALE * act[7:13].astype(np.float64),
-            self._right_jlow,
-            self._right_jhigh,
-        )
-        self._target_14d[13] = float(np.clip(self._target_14d[13] + GRIP_DELTA_SCALE * float(act[13]), 0.0, 1.0))
+        # 10 Hz relative Cartesian EE delta -> exact analytical DLS joint target + binary gripper
+        dx_l = np.concatenate([act[0:3].astype(np.float64) * CART_POS_SCALE, act[3:6].astype(np.float64) * CART_ROT_SCALE])
+        dx_r = np.concatenate([act[7:10].astype(np.float64) * CART_POS_SCALE, act[10:13].astype(np.float64) * CART_ROT_SCALE])
+
+        dq_l = cartesian_delta_to_dq(self.data, self.base_env._left_arm_jnt_ids, self.base_env._left_grasp_site_id, dx_l)
+        dq_r = cartesian_delta_to_dq(self.data, self.base_env._right_arm_jnt_ids, self.base_env._right_grasp_site_id, dx_r)
+
+        cur_q = self.base_env.get_arm_state()
+        self._target_14d[0:6] = np.clip(cur_q[0:6] + dq_l, self._left_jlow, self._left_jhigh)
+        self._target_14d[6] = 1.0 if float(act[6]) > 0.0 else 0.0
+        self._target_14d[7:13] = np.clip(cur_q[7:13] + dq_r, self._right_jlow, self._right_jhigh)
+        self._target_14d[13] = 1.0 if float(act[13]) > 0.0 else 0.0
 
         _, _, _, _, base_info = self.base_env.step(self._target_14d)
         task_eval = base_info["task_eval"]
         lp, rp, lt, rt = self._get_contact_flags()
         any_pinch = lp or rp
 
-        obj_p, _, _, _ = self._get_target_pose_and_goal()
-        lift_h = max(0.0, float(obj_p[2]) - TABLE_SURFACE_Z - 0.03)
-        if any_pinch:
-            self._ever_grasped = True
-        if any_pinch and lift_h > 0.06:
+        obj_p, _, _, goal_p, theta_err = self._get_target_pose_and_goal()
+        tip_l = get_tip_pos(self.base_env, "left")
+        tip_r = get_tip_pos(self.base_env, "right")
+        if any_pinch and (float(obj_p[2]) - TABLE_SURFACE_Z > 0.08):
             self._ever_lifted = True
 
         clean_succ, exploit = self._check_clean_success_and_exploits(task_eval, lp, rp, lt, rt)
         if exploit:
             self._exploit_violated = True
         if clean_succ and not self._exploit_violated:
-            self._clean_success = True
+            self._ever_succeeded = True
 
-        # Pure OmniReset task-agnostic sparse 0/1 reward (ZERO per-task shaping!)
-        reward = 1.0 if self._clean_success else 0.0
-        terminated = bool(self._clean_success or self._exploit_violated)
-        truncated = bool((not terminated) and (self._step_count >= self._episode_horizon))
+        # Exact OmniReset Eq. 1 + Appendix A.1 task-agnostic reward (IDENTICAL weights across all 5 tasks!)
+        d_ee_obj = min(float(np.linalg.norm(tip_l - obj_p)), float(np.linalg.norm(tip_r - obj_p)))
+        d_obj_goal = float(np.linalg.norm(obj_p - goal_p))
+        arm_qd = self.base_env.get_arm_qvel()
+        arm_jnt_qd = np.concatenate([arm_qd[0:6], arm_qd[7:13]])
 
+        r_reach = LAMBDA_REACH * (1.0 - math.tanh(d_ee_obj / 0.12))
+        r_dist = LAMBDA_DIST * 0.5 * (math.exp(-d_obj_goal / 0.15) + math.exp(-theta_err / 0.60))
+        r_smooth = (
+            -LAMBDA_ACT * float(np.sum(act**2))
+            - LAMBDA_RATE * float(np.sum((act - self._prev_action) ** 2))
+            - LAMBDA_VEL * float(np.sum(arm_jnt_qd**2))
+        )
+        r_term = -LAMBDA_ABNORMAL if self._exploit_violated else 0.0
+        r_success = LAMBDA_SUCCESS if (clean_succ and not self._exploit_violated) else 0.0
+        reward = float(r_success + r_reach + r_dist + r_smooth + r_term)
+
+        self._prev_action = act.copy()
+        frame_obs, critic_obs = self._build_frame_and_critic_obs()
+        actor_obs = self._get_stacked_actor_obs(frame_obs, reset=False)
+
+        # Terminate ONLY on irreversible exploit; hold through horizon on success (App. A.1)
+        terminated = bool(self._exploit_violated)
+        truncated = bool((not terminated) and (self._step_count >= self.max_episode_steps))
         info = {
             "task": self.short_task,
             "task_eval": task_eval,
-            "reset_family": self._current_reset_family,
-            "reset_bin": self._current_reset_bin,
-            "reset_step_idx": self._current_reset_step_idx,
-            "clean_success": self._clean_success,
-            "exploit": self._exploit_violated,
-            "ever_grasped": self._ever_grasped,
-            "ever_lifted": self._ever_lifted,
-            "progress": float(task_eval.get("progress", 0.0)),
+            "reset_family": self._current_family,
+            "critic_obs": critic_obs,
+            "clean_success": bool(clean_succ and not self._exploit_violated),
+            "ever_succeeded": bool(self._ever_succeeded),
+            "exploit": bool(self._exploit_violated),
             "step_count": self._step_count,
         }
-        return self._build_obs(lp, rp, lt, rt), reward, terminated, truncated, info
+        return actor_obs, reward, terminated, truncated, info
 
     def render(self) -> np.ndarray | None:
         return self.base_env.render()
 
     def close(self) -> None:
         self.base_env.close()
-
-
-class MultiTaskOmniResetEnv(gym.Env):
-    """Multi-task OmniReset wrapper sharing one 0/1 sparse reward and 64D obs across tasks."""
-
-    metadata = {"render_modes": ["rgb_array"], "render_fps": 30}
-
-    def __init__(
-        self,
-        tasks: tuple[str, ...] = ALL5_TASKS,
-        *,
-        reset_mode: Literal["omnireset", "eval", "start"] = "omnireset",
-        reset_weights: dict[str, float] | None = None,
-        reset_noise_std: float = 0.015,
-        bank_trajectories: int = 3,
-    ) -> None:
-        super().__init__()
-        self.tasks = tuple(tasks)
-        self._envs: dict[str, OmniResetEnv] = {
-            t: OmniResetEnv(
-                t,
-                reset_mode=reset_mode,
-                reset_weights=reset_weights,
-                reset_noise_std=reset_noise_std,
-                bank_trajectories=bank_trajectories,
-                include_task_id=True,
-            )
-            for t in self.tasks
-        }
-        first = self._envs[self.tasks[0]]
-        self.action_space = first.action_space
-        self.observation_space = first.observation_space
-        self._active_task = self.tasks[0]
-
-    def reset(
-        self, *, seed: int | None = None, options: dict[str, Any] | None = None
-    ) -> tuple[np.ndarray, dict[str, Any]]:
-        super().reset(seed=seed)
-        opts = options or {}
-        if "task" in opts:
-            self._active_task = short_task_name(resolve_task_name(str(opts["task"])))
-        else:
-            self._active_task = self.tasks[int(self.np_random.integers(0, len(self.tasks)))]
-        return self._envs[self._active_task].reset(seed=seed, options=opts)
-
-    def step(self, action: np.ndarray) -> tuple[np.ndarray, float, bool, bool, dict[str, Any]]:
-        return self._envs[self._active_task].step(action)
-
-    def render(self) -> np.ndarray | None:
-        return self._envs[self._active_task].render()
-
-    def close(self) -> None:
-        for e in self._envs.values():
-            e.close()

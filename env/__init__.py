@@ -16,7 +16,6 @@ from env.base_yam_env import (
 from env.omnireset_env import (
     ALL5_TASKS,
     RESET_FAMILIES,
-    MultiTaskOmniResetEnv,
     OmniResetEnv,
 )
 from env.registry import (
@@ -47,7 +46,6 @@ __all__ = [
     "GRIPPER_MAX_OPEN",
     "LegoSortingTaskEnv",
     "MugFlipTaskEnv",
-    "MultiTaskOmniResetEnv",
     "OmniResetEnv",
     "RESET_FAMILIES",
     "SimPhysicsConfig",

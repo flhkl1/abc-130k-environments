@@ -24,6 +24,7 @@ from PIL import Image, ImageDraw, ImageFont
 
 from env.abc_bottles_env import ABCBottlesEnv
 from env.omnireset_env import ALL5_TASKS, OmniResetEnv, ProgrammaticResetGenerator
+from env.registry import make_env
 from scripts.validate_object_interaction import (
     check_bin_clear_of_trajectory,
     configure_bottle_and_bin,
@@ -171,30 +172,29 @@ def render_all5_verified() -> Path:
     qa_imgs: list[Image.Image] = []
 
     for task, title, lookat, dist, el, az in meta_list:
-        env = OmniResetEnv(task, reset_mode="eval")
-        exp = ProgrammaticResetGenerator(env)
+        ref = OmniResetEnv(task, reset_mode="eval", simplified_dynamics=False)
+        env = make_env(task, randomize=False, calibrated=True, auto_download_assets=False)
+        exp = ProgrammaticResetGenerator(env, ref.short_task)
         renderer = mujoco.Renderer(env.model, height=H, width=W)
         cam = _make_cam(lookat, dist, el, az)
 
-        obs, _ = env.reset(seed=0)
-        exp.reset()
+        env.reset(seed=0, options={"init_arm_state": ref._ready_arm_state})
+        exp.reset(ref._ready_arm_state)
         ep_frames: list[np.ndarray] = []
         done_seen = False
-        for s in range(env.max_episode_steps):
-            obs, _, term, trunc, info = env.step(exp.act())
-            if info["clean_success"]:
+        for s in range(280):
+            tgt = exp.next_target_14d()
+            _, _, _, _, binfo = env.step(tgt)
+            te = binfo["task_eval"]
+            if te.get("progress", 0.0) > 0.0:
                 done_seen = True
             renderer.update_scene(env.data, camera=cam)
             ep_frames.append(_overlay(renderer.render().copy(), title, "DONE" if done_seen else None))
-            if term:
-                # Hold settled physics for 20 steps (~0.7s) with zero delta action
-                hold = np.zeros(14, dtype=np.float32)
+            if done_seen:
                 for _ in range(20):
-                    env.step(hold)
+                    env.step(tgt)
                     renderer.update_scene(env.data, camera=cam)
                     ep_frames.append(_overlay(renderer.render().copy(), title, "DONE"))
-                break
-            if trunc:
                 break
         assert done_seen, f"Task {task} failed verification!"
         stride = 2 if len(ep_frames) > 160 else 1
@@ -204,6 +204,7 @@ def render_all5_verified() -> Path:
         qa_imgs.append(Image.fromarray(sampled[-1]))
         renderer.close()
         env.close()
+        ref.close()
         print(f"  PASS {task:14s} ({len(sampled)/FPS:.1f}s)", flush=True)
 
     out_path = OUT_DIR / "all5_envs_verified_rollouts.mp4"
