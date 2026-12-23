@@ -122,6 +122,7 @@ class OmniResetEvalCallback(BaseCallback):
         n_start_eps: int = 10,
         early_stop_streak: int = 2,
         resume: bool = False,
+        max_arm_log_std: float = -0.8,
         verbose: int = 1,
     ) -> None:
         super().__init__(verbose)
@@ -134,6 +135,7 @@ class OmniResetEvalCallback(BaseCallback):
         self.n_start_eps = int(n_start_eps)
         self.early_stop_streak = int(early_stop_streak)
         self.resume = bool(resume)
+        self.max_arm_log_std = float(max_arm_log_std)
         self.last_eval_step = 0
         self.last_frontier_step = 0
         self.best_score = -1.0
@@ -156,19 +158,19 @@ class OmniResetEvalCallback(BaseCallback):
 
         probs = np.full(K, 0.10 / K, dtype=np.float64)  # 10% global diversity across all stages
         if b_star == 0:
-            probs[0] += 0.70
+            probs[0] += 0.50
             if K > 1:
-                probs[1:] += 0.20 / (K - 1)
+                probs[1:] += 0.40 / (K - 1)  # strong rehearsal prevents forgetting late stages
         else:
             if self.bin_ema[b_star] >= 0.30:
-                probs[b_star] += 0.45
-                probs[b_star - 1] += 0.25
+                probs[b_star] += 0.30
+                probs[b_star - 1] += 0.15
             else:
-                probs[b_star] += 0.65
+                probs[b_star] += 0.40
                 probs[b_star - 1] += 0.05
-            # 20% rehearsal across already-mastered suffix bins (>= b_star)
+            # 45% rehearsal across already-mastered suffix bins (>= b_star) prevents ping-pong forgetting
             suffix_n = K - b_star
-            probs[b_star:] += 0.20 / suffix_n
+            probs[b_star:] += 0.45 / suffix_n
 
         probs /= probs.sum()
         return probs
@@ -256,26 +258,29 @@ class OmniResetEvalCallback(BaseCallback):
         env.close()
 
     def _on_training_start(self) -> None:
-        # Keep gripper exploration gentle so thin plates/mugs aren't shaken out mid-pinch
+        # Keep gripper & delicate-task exploration gentle so thin plates/mugs aren't shaken out mid-pinch
         if hasattr(self.model.policy, "log_std"):
             with torch.no_grad():
-                self.model.policy.log_std[6].clamp_(max=-1.6)
-                self.model.policy.log_std[13].clamp_(max=-1.6)
+                for j in range(14):
+                    if j in (6, 13):
+                        self.model.policy.log_std[j].clamp_(max=-1.6)
+                    else:
+                        self.model.policy.log_std[j].clamp_(max=self.max_arm_log_std)
         if self.resume:
             self._seed_bins_on_resume()
         self._push_frontier_probs()
         self._run_eval()
 
     def _on_rollout_end(self) -> None:
-        # Per-dim std guard: keep arm exploration alive without shaking pinched grippers open!
+        # Per-dim std guard: keep arm exploration alive without shaking pinched objects out!
         if hasattr(self.model.policy, "log_std"):
-            arm_min = -2.00 if self.frontier_bin > 0 else -2.40
+            arm_min = min(self.max_arm_log_std - 0.35, -2.25 if self.frontier_bin > 0 else -2.50)
             with torch.no_grad():
                 for j in range(14):
                     if j in (6, 13):
-                        self.model.policy.log_std[j].clamp_(min=-3.0, max=-1.35)
+                        self.model.policy.log_std[j].clamp_(min=-3.2, max=-1.45)
                     else:
-                        self.model.policy.log_std[j].clamp_(min=arm_min, max=-0.4)
+                        self.model.policy.log_std[j].clamp_(min=arm_min, max=self.max_arm_log_std)
 
     def _on_step(self) -> bool:
         dones = self.locals.get("dones")
@@ -338,6 +343,8 @@ def train_single_task(
     early_stop_streak: int,
     device: str,
     resume: bool = False,
+    log_std_init: float = -0.85,
+    max_arm_log_std: float = -0.8,
 ) -> dict[str, Any]:
     torch.set_num_threads(max(1, min(4, (os.cpu_count() or 4) // max(1, n_envs))))
     save_dir = out_root / task
@@ -351,10 +358,14 @@ def train_single_task(
         vec_env = DummyVecEnv(env_fns)
 
     n_steps_per_env = max(256, 4096 // max(1, n_envs))
+    # Delicate thin-rim plate grasp needs gentler initial arm exploration std
+    eff_log_std_init = min(log_std_init, -2.0) if task == "dishrack" else log_std_init
+    eff_max_arm_ls = min(max_arm_log_std, -1.75) if task == "dishrack" else max_arm_log_std
+
     policy_kwargs = dict(
         activation_fn=nn.SiLU,
         net_arch=dict(pi=[256, 256], vf=[256, 256]),
-        log_std_init=-0.85,
+        log_std_init=eff_log_std_init,
         ortho_init=True,
     )
 
@@ -363,9 +374,16 @@ def train_single_task(
 
     resume_path = save_dir / "best_model.zip"
     if resume and resume_path.is_file():
-        print(f"[{task:12s}] Resuming from {resume_path}", flush=True)
-        model = PPO.load(str(resume_path), env=vec_env, device=device)
+        print(f"[{task:12s}] Resuming from {resume_path} (lr={lr:.1e}, ent={ent_coef:.4f})", flush=True)
+        model = PPO.load(
+            str(resume_path),
+            env=vec_env,
+            device=device,
+            custom_objects={"learning_rate": _lr_schedule, "lr_schedule": _lr_schedule},
+        )
         model.learning_rate = _lr_schedule
+        model.lr_schedule = _lr_schedule
+        model.ent_coef = float(ent_coef)
     else:
         model = PPO(
             "MlpPolicy",
@@ -398,6 +416,7 @@ def train_single_task(
         n_start_eps=10,
         early_stop_streak=early_stop_streak,
         resume=resume and resume_path.is_file(),
+        max_arm_log_std=eff_max_arm_ls,
     )
     model.learn(total_timesteps=total_steps, callback=cb, progress_bar=False)
     model.save(str(save_dir / "final_model"))
@@ -492,6 +511,8 @@ def main() -> None:
     parser.add_argument("--gamma", type=float, default=0.992)
     parser.add_argument("--early-stop-streak", type=int, default=2)
     parser.add_argument("--resume", action="store_true", help="Resume from existing best_model.zip if present")
+    parser.add_argument("--log-std-init", type=float, default=-0.85)
+    parser.add_argument("--max-arm-log-std", type=float, default=-0.8)
     parser.add_argument("--device", type=str, default="cpu", help="PPO device (cpu is usually fastest for MLP+MuJoCo)")
     parser.add_argument("--out-dir", type=Path, default=REPO_ROOT / "results" / "omnireset_checkpoints")
     args = parser.parse_args()
@@ -516,6 +537,8 @@ def main() -> None:
             early_stop_streak=args.early_stop_streak,
             device=args.device,
             resume=args.resume,
+            log_std_init=args.log_std_init,
+            max_arm_log_std=args.max_arm_log_std,
         )
         return task, res
 
