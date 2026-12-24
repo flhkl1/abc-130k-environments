@@ -331,8 +331,8 @@ class MJWarpOmniResetVecEnv:
         # Released iff neither closed gripper is overlapping the target object (0.88 > 54mm bottle width!)
         released = ((arm_q[:, 6] > 0.88) | (d_l > self.clear_r)) & ((arm_q[:, 13] > 0.88) | (d_r > self.clear_r))
 
-        # Lift tracking (for mug_flip anti-cheat & critic feature)
-        held_near = ((arm_q[:, 6] < 0.65) & (d_l < self.clear_r + 0.02)) | ((arm_q[:, 13] < 0.65) & (d_r < self.clear_r + 0.02))
+        # Lift tracking (for mug_flip anti-cheat & critic feature; mug grasp opening is ~0.66-0.78 < 0.88!)
+        held_near = ((arm_q[:, 6] < 0.88) & (d_l < self.clear_r + 0.02)) | ((arm_q[:, 13] < 0.88) & (d_r < self.clear_r + 0.02))
         self.ever_lifted = self.ever_lifted | (held_near & (obj_p[:, 2] > TABLE_SURFACE_Z + 0.08))
 
         if self.short_task == "bottles":

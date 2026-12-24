@@ -621,7 +621,7 @@ class OmniResetEnv(gym.Env):
         elif self.short_task == "dishrack":
             if not task_eval["rack_upright"]:
                 exploit = True
-            succ = bool(task_eval["per_plate"]["plate"] and not exploit)
+            succ = bool(task_eval["per_plate"]["plate"] and released and not exploit)
         elif self.short_task == "mug_flip":
             for mname in ("mug_2", "mug_3", "mug_4"):
                 if float(task_eval["per_mug_z_dot"][mname]) > -0.50:
@@ -732,14 +732,18 @@ class OmniResetEnv(gym.Env):
             first_pinch: int | None = None
             succ_step: int | None = None
             ever_lifted = False
+            prev_tgt = init_arm.copy()
 
             for t in range(280):
-                # Capture pre-step state
+                # Capture pre-step state: keep measured arm joints (no jump) + commanded gripper squeeze preload!
                 qpos_cur = ref_env.data.qpos.copy()
-                arm_cur = ref_env.get_arm_state()
-                raw.append((t, qpos_cur, arm_cur, ever_lifted))
+                arm_hold = ref_env.get_arm_state()
+                arm_hold[6] = prev_tgt[6]
+                arm_hold[13] = prev_tgt[13]
+                raw.append((t, qpos_cur, arm_hold, ever_lifted))
 
                 tgt = gen.next_target_14d()
+                prev_tgt = tgt.copy()
                 _, _, _, _, binfo = ref_env.step(tgt)
                 te = binfo["task_eval"]
 
@@ -758,7 +762,7 @@ class OmniResetEnv(gym.Env):
                     c = ref_env.get_gripper_object_contacts(ref_env._plate_body_id_to_name)
                     tname = "plate"
                     oz = float(ref_env.data.xipos[ref_env._plate_body_ids[tname]][2])
-                    succ = bool(te["per_plate"][tname] and te["rack_upright"])
+                    succ = bool(te["per_plate"][tname] and (tname not in c["left"]) and (tname not in c["right"]) and te["rack_upright"])
                 elif self.short_task == "mug_flip":
                     c = ref_env.get_gripper_object_contacts(ref_env._mug_body_id_to_name)
                     tname = "mug_1"
