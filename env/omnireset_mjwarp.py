@@ -165,6 +165,14 @@ class MJWarpOmniResetVecEnv:
             all_tgt.append(tg)
             all_lifted.append(el)
 
+        # For 2-stage bimanual tasks (dishrack/mug_flip), repeat D_G 2x in Uniform(D) to match state-space volume (no curriculum!)
+        if self.short_task in ("dishrack", "mug_flip"):
+            all_qpos.append(self.family_banks["grasp"]["qpos"])
+            all_qvel.append(self.family_banks["grasp"]["qvel"])
+            all_ctrl.append(self.family_banks["grasp"]["ctrl"])
+            all_tgt.append(self.family_banks["grasp"]["target_14d"])
+            all_lifted.append(self.family_banks["grasp"]["ever_lifted"])
+
         self.uniform_bank = {
             "qpos": torch.cat(all_qpos, dim=0),
             "qvel": torch.cat(all_qvel, dim=0),
@@ -514,9 +522,9 @@ class MJWarpOmniResetVecEnv:
         arm_jnt_qd = torch.cat([arm_qd[:, 0:6], arm_qd[:, 7:13]], dim=-1).clamp(-10.0, 10.0)
         r_reach = LAMBDA_REACH * (1.0 - torch.tanh(d_ee_obj / 0.12))
         if self.short_task in ("dishrack", "mug_flip"):
-            r_dist = LAMBDA_DIST * 0.5 * (torch.exp(-d_obj_goal / 0.15) + torch.exp(-theta_err / 0.60))
+            r_dist = LAMBDA_DIST * 0.5 * (torch.exp(-d_obj_goal / 0.30) + torch.exp(-theta_err / 0.75))
         else:
-            r_dist = LAMBDA_DIST * torch.exp(-d_obj_goal / 0.15)
+            r_dist = LAMBDA_DIST * torch.exp(-d_obj_goal / 0.30)
         r_smooth = (
             -LAMBDA_ACT * (act**2).sum(dim=-1)
             - LAMBDA_RATE * ((act - self.prev_action) ** 2).sum(dim=-1)

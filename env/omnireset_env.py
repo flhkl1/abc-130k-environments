@@ -342,14 +342,14 @@ class ProgrammaticResetGenerator:
             ppos = self.base.data.xpos[pid]
             rim_pt = ppos + pmat @ np.array([0.0, -0.075, 0.003])
             xv = np.array([-1.0, 0.0, 0.0])
-            if i < 25:
+            if i < 14:
                 tl, gl, tr, gr, Rr = np.array([0.48, 0.304, 0.745]), 0.0, np.array([0.48, 0.04, 0.83]), 0.55, R_SCOOP_R
-            elif i < 48:
+            elif i < 28:
                 tl, gl, tr, gr, Rr = np.array([0.48, 0.304, 0.745]), 0.0, np.array([rim_pt[0], rim_pt[1] + 0.01, rim_pt[2]]), 0.55, R_SCOOP_R
-            elif i < 64:
+            elif i < 38:
                 tl, gl, tr, gr, Rr = np.array([0.48, 0.304, 0.745]), 0.0, np.array([rim_pt[0], rim_pt[1] + 0.01, rim_pt[2]]), 0.0, R_SCOOP_R
-            elif i < 105:
-                u = (i - 64) / 41.0
+            elif i < 64:
+                u = (i - 38) / 26.0
                 tl, gl = np.array([0.48, 0.38, 0.92]), 0.0
                 tr = (1.0 - u) * np.array([0.48, 0.16, 0.82]) + u * np.array([0.52, -0.08, 1.04])
                 gr = 0.0
@@ -358,17 +358,17 @@ class ProgrammaticResetGenerator:
                 yb = np.cross(zb, xv)
                 yb /= np.linalg.norm(yb)
                 Rr = np.column_stack([xv, yb, zb])
-            elif i < 155:
-                u = (i - 105) / 50.0
+            elif i < 92:
+                u = (i - 64) / 28.0
                 tl, gl = np.array([0.48, 0.38, 0.92]), 0.0
                 tr = (1.0 - u) * np.array([0.52, -0.08, 1.04]) + u * np.array([0.53, -0.272, 1.04])
                 gr, Rr = 0.0, R_SLOT_R
-            elif i < 200:
-                u = (i - 155) / 45.0
+            elif i < 114:
+                u = (i - 92) / 22.0
                 tl, gl = np.array([0.48, 0.38, 0.92]), 0.0
                 tr = np.array([0.53, -0.272, 1.04 - 0.18 * u])
                 gr, Rr = 0.0, R_SLOT_R
-            elif i < 215:
+            elif i < 124:
                 tl, gl, tr, gr, Rr = np.array([0.48, 0.38, 0.92]), 0.0, np.array([0.53, -0.272, 0.86]), 1.0, R_SLOT_R
             else:
                 tl, gl, tr, gr, Rr = np.array([0.48, 0.38, 0.92]), 0.0, np.array([0.53, -0.272, 1.06]), 1.0, R_SLOT_R
@@ -376,31 +376,31 @@ class ProgrammaticResetGenerator:
             self._q_r = solve_arm_ik(self.base, "right", self._q_r, tr, R_des=Rr, n_iters=12)
             return np.concatenate([self._q_l, [gl], self._q_r, [gr]])
 
-        else:  # mug_flip (bimanual clean midair handoff)
+        else:  # mug_flip (crisp 154-step bimanual clean midair handoff)
             mid = self.base._mug_body_ids["mug_1"]
             mp = self.base.data.xpos[mid].copy()
-            if i < 20:
+            if i < 16:
                 tl, gl, Rl, tr, gr, Rr = np.array([0.60, 0.06, 0.815]), 1.0, R_DOWN_X, np.array([0.52, -0.32, 1.05]), 1.0, R_GRAB_R
-            elif i < 32:
+            elif i < 26:
                 tl, gl, Rl, tr, gr, Rr = np.array([0.60, 0.06, 0.815]), 0.0, R_DOWN_X, np.array([0.52, -0.28, 1.02]), 1.0, R_GRAB_R
-            elif i < 55:
+            elif i < 42:
                 tl, gl, Rl, tr, gr, Rr = np.array([0.57, 0.06, 0.98]), 0.0, R_DOWN_X, np.array([0.52, -0.22, 0.98]), 1.0, R_GRAB_R
-            elif i < 82:
+            elif i < 62:
                 tl, gl, Rl, tr, gr, Rr = np.array([0.52, 0.00, 0.98]), 0.0, R_MID_L, np.array([mp[0], mp[1] - 0.14, max(mp[2], 0.96)]), 1.0, R_GRAB_R
-            elif i < 110:
+            elif i < 82:
                 tl, gl, Rl, tr, gr, Rr = np.array([0.52, 0.00, 0.98]), 0.0, R_MID_L, np.array([mp[0], mp[1] - 0.015, max(mp[2], 0.95)]), 1.0, R_GRAB_R
-            elif i < 126:
+            elif i < 94:
                 tl, gl, Rl, tr, gr, Rr = np.array([0.52, 0.00, 0.98]), 0.0, R_MID_L, np.array([mp[0], mp[1] - 0.015, max(mp[2], 0.95)]), 0.0, R_GRAB_R
-            elif i < 145:
+            elif i < 108:
                 tl, gl, Rl, tr, gr, Rr = np.array([0.52, 0.26, 1.04]), 1.0, R_MID_L, np.array([0.54, -0.04, 0.98]), 0.0, R_GRAB_R
-            elif i < 185:
+            elif i < 134:
                 tl, gl, Rl, tr, gr, Rr = np.array([0.52, 0.28, 1.04]), 1.0, R_DOWN_X, np.array([0.55, -0.24, 0.92]), 0.0, R_DOWN_R
-            elif i < 210:
-                u = (i - 185) / 25.0
+            elif i < 152:
+                u = (i - 134) / 18.0
                 tl, gl, Rl = np.array([0.52, 0.28, 1.04]), 1.0, R_DOWN_X
                 tr = np.array([0.55, -0.24, 0.92 - 0.085 * u])
                 gr, Rr = 0.0, R_DOWN_R
-            elif i < 224:
+            elif i < 164:
                 tl, gl, Rl, tr, gr, Rr = np.array([0.52, 0.28, 1.04]), 1.0, R_DOWN_X, np.array([0.55, -0.24, 0.835]), 1.0, R_DOWN_R
             else:
                 tl, gl, Rl, tr, gr, Rr = np.array([0.52, 0.28, 1.04]), 1.0, R_DOWN_X, np.array([0.55, -0.24, 0.96]), 1.0, R_DOWN_R
@@ -984,9 +984,9 @@ class OmniResetEnv(gym.Env):
 
         r_reach = LAMBDA_REACH * (1.0 - math.tanh(d_ee_obj / 0.12))
         if self.short_task in ("dishrack", "mug_flip"):
-            r_dist = LAMBDA_DIST * 0.5 * (math.exp(-d_obj_goal / 0.15) + math.exp(-theta_err / 0.60))
+            r_dist = LAMBDA_DIST * 0.5 * (math.exp(-d_obj_goal / 0.30) + math.exp(-theta_err / 0.75))
         else:
-            r_dist = LAMBDA_DIST * math.exp(-d_obj_goal / 0.15)
+            r_dist = LAMBDA_DIST * math.exp(-d_obj_goal / 0.30)
         r_smooth = (
             -LAMBDA_ACT * float(np.sum(act**2))
             - LAMBDA_RATE * float(np.sum((act - self._prev_action) ** 2))
