@@ -184,8 +184,8 @@ class MJWarpOmniResetVecEnv:
 
         # Allocate MuJoCo Warp model & batched data on GPU with generous contact headroom
         mujoco.mj_forward(mj_model, mj_data)
-        ncon_pw = max(256, int(mj_data.ncon * 3.0) + 128)
-        nj_pw = max(1024, int(mj_data.nefc * 2.5) + 512)
+        ncon_pw = max(320, int(mj_data.ncon * 3.5) + 192)
+        nj_pw = max(1536, int(mj_data.nefc * 3.0) + 1024)
         with wp.ScopedDevice(str(self.device)):
             self.m = mjw.put_model(mj_model)
             if hasattr(self.m.opt, "warn_overflow"):

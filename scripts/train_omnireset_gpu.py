@@ -73,7 +73,7 @@ class OmniResetGSDEPolicy(nn.Module):
         critic_dim: int,
         action_dim: int = 14,
         hidden: tuple[int, ...] = (256, 256, 128),
-        init_log_std: float = -1.0,
+        init_log_std: float = -1.2,
     ) -> None:
         super().__init__()
         self.actor_dim = actor_dim
@@ -120,8 +120,9 @@ class OmniResetGSDEPolicy(nn.Module):
 
     def actor_dist(self, actor_obs: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         h = self.actor_trunk(self.actor_norm(actor_obs))
-        mean = self.mean_head(h)
-        log_std = self.log_std_head(h).clamp(-3.5, 0.2)
+        # Bounded mean prevents bang-bang saturation & entropy std blowup!
+        mean = torch.tanh(self.mean_head(h))
+        log_std = self.log_std_head(h).clamp(-3.0, -0.5)  # std in [0.05, 0.60]
         return mean, log_std.exp(), h
 
     def value(self, critic_obs: torch.Tensor) -> torch.Tensor:
@@ -376,7 +377,7 @@ def train_task_gpu(
                     sde_eps[d_ids] = policy.sample_sde_weights(d_ids.numel(), torch.device(device))
 
             next_val = policy.value(critic_obs)
-            # Compute GAE on GPU
+            # Bootstrap truncated episodes properly (zero out ONLY terminal exploits!)
             adv = torch.zeros_like(buf_rews)
             last_gae = torch.zeros(N, dtype=torch.float32, device=device)
             for t in reversed(range(T)):
@@ -457,12 +458,13 @@ def train_task_gpu(
                 save_policy_checkpoint(save_dir / "best_model.pt", policy, meta)
 
             fs = ev["family_success"]
+            mean_std = float(buf_std.mean().item())
             tag = " *BEST*" if improved else ""
             print(
                 f"[{task:12s}] upd={upd:4d} steps={steps:9,d} ({elapsed_m:4.1f}m, {fps:6.0f} sps) | "
                 f"START(nom/broad)={100*ev['eval_start_nom']:5.1f}%/{100*ev['eval_start_broad']:5.1f}% | "
                 f"D[no={100*fs['near_object']:4.0f}% grp={100*fs['grasp']:4.0f}% ng={100*fs['near_goal']:4.0f}%] | "
-                f"t={ev['eval_steps_nom']:4.1f} lr={cur_lr:.1e} exp={100*ev['eval_exploit_rate']:3.0f}%{tag}",
+                f"t={ev['eval_steps_nom']:4.1f} std={mean_std:.2f} lr={cur_lr:.1e} exp={100*ev['eval_exploit_rate']:3.0f}%{tag}",
                 flush=True,
             )
 
@@ -556,7 +558,7 @@ def main() -> None:
     parser.add_argument("--target-kl", type=float, default=0.015)
     parser.add_argument("--gamma", type=float, default=0.99)
     parser.add_argument("--gae-lambda", type=float, default=0.95)
-    parser.add_argument("--ent-coef", type=float, default=0.001)
+    parser.add_argument("--ent-coef", type=float, default=0.0)
     parser.add_argument("--sde-sample-freq", type=int, default=4)
     parser.add_argument("--early-stop-streak", type=int, default=2)
     parser.add_argument("--seed", type=int, default=0)

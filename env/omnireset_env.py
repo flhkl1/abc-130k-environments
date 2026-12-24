@@ -63,9 +63,9 @@ LAMBDA_VEL: float = 2e-3
 LAMBDA_ABNORMAL: float = 100.0
 
 # Exact OmniReset paper App. A.3.6 relative Cartesian EE delta scales at 10 Hz
-CART_POS_SCALE: float = 0.025  # m per 10 Hz step (0.25 m/s)
-CART_ROT_SCALE = np.array([0.06, 0.06, 0.20], dtype=np.float64)  # rx, ry, rz rad/step
-MAX_DQ_PER_10HZ_STEP: float = 0.35  # rad/step safety clip on DLS IK output
+CART_POS_SCALE: float = 0.040  # m per 10 Hz step (0.40 m/s -> crosses 40cm workspace in 1.0s)
+CART_ROT_SCALE = np.array([0.12, 0.12, 0.25], dtype=np.float64)  # rx, ry, rz rad/step
+MAX_DQ_PER_10HZ_STEP: float = 0.45  # rad/step safety clip on DLS IK output
 
 # 10 Hz episode horizons (3x shorter than 30 Hz!)
 TASK_MAX_STEPS_10HZ: dict[str, int] = {
@@ -104,20 +104,20 @@ Z_TRANSPORT_LEFT /= np.linalg.norm(Z_TRANSPORT_LEFT)
 
 
 def make_simplified_10hz_config() -> SimPhysicsConfig:
-    """Stage-1 simplified physics config per OmniReset App. A.3.4 & A.3.9.
+    """Stage-1 simplified physics config per OmniReset App. A.3.4, A.3.5 & A.3.9.
 
     sim_dt = 1/120 s, decimation = 12 (exact 10.0 Hz control), zero motor delay,
-    zero LPF lag, zero joint frictionloss, responsive PD gains.
+    zero LPF lag, zero joint frictionloss, crisp critically damped PD gains.
     """
     return SimPhysicsConfig(
         physics_dt=1.0 / 120.0,
         control_decimation=12,  # 120 / 12 = 10.0 Hz
-        arm_kp=(60.0, 60.0, 60.0, 25.0, 25.0, 25.0),
-        arm_kv=(6.0, 6.0, 6.0, 2.5, 2.5, 2.5),
-        gripper_kp=120.0,
-        gripper_kv=8.0,
+        arm_kp=(240.0, 240.0, 240.0, 100.0, 100.0, 100.0),
+        arm_kv=(24.0, 24.0, 24.0, 10.0, 10.0, 10.0),
+        gripper_kp=150.0,
+        gripper_kv=10.0,
         arm_frictionloss=(0.0, 0.0, 0.0, 0.0, 0.0, 0.0),
-        arm_damping=(0.5, 0.5, 0.5, 0.2, 0.2, 0.2),
+        arm_damping=(0.2, 0.2, 0.2, 0.1, 0.1, 0.1),
         arm_gravcomp=1.0,
         action_delay_steps=0.0,
         action_lpf_alpha=1.0,
