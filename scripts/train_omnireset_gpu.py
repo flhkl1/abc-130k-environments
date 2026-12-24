@@ -198,11 +198,11 @@ def evaluate_gpu_families(
     saved_qpos = env.qpos_t.clone()
     saved_qvel = env.qvel_t.clone()
     saved_ctrl = env.ctrl_t.clone()
+    saved_tgt = env.target_14d.clone()
     saved_steps = env.step_counts.clone()
     saved_lifted = env.ever_lifted.clone()
     saved_succ = env.ever_succeeded.clone()
     saved_prev_a = env.prev_action.clone()
-    saved_hist = env.obs_history.clone()
 
     k = min(n_eval_envs, env.n_envs)
     results: dict[str, float] = {}
@@ -234,11 +234,11 @@ def evaluate_gpu_families(
     env.qpos_t.copy_(saved_qpos)
     env.qvel_t.copy_(saved_qvel)
     env.ctrl_t.copy_(saved_ctrl)
+    env.target_14d.copy_(saved_tgt)
     env.step_counts.copy_(saved_steps)
     env.ever_lifted.copy_(saved_lifted)
     env.ever_succeeded.copy_(saved_succ)
     env.prev_action.copy_(saved_prev_a)
-    env.obs_history.copy_(saved_hist)
     with env.wp.ScopedDevice(str(env.device)):
         env.mjw.forward(env.m, env.d)
 
@@ -315,7 +315,7 @@ def train_task_gpu(
     policy = OmniResetGSDEPolicy(env.actor_obs_dim, env.critic_obs_dim, env.action_dim).to(device)
     optimizer = torch.optim.Adam(policy.parameters(), lr=lr, eps=1e-5)
 
-    meta = {"task": task, "algorithm": "OmniReset-MJWarp-PPO-gSDE (arXiv:2603.15789v3)", "hz": 10}
+    meta = {"task": task, "algorithm": "OmniReset-MJWarp-PPO-gSDE (arXiv:2603.15789v3)", "hz": 30}
     save_policy_checkpoint(save_dir / "untrained_model.pt", policy, meta)
 
     # Pre-allocate GPU rollout buffers
@@ -377,7 +377,7 @@ def train_task_gpu(
                     sde_eps[d_ids] = policy.sample_sde_weights(d_ids.numel(), torch.device(device))
 
             next_val = policy.value(critic_obs)
-            # Bootstrap truncated episodes properly (zero out ONLY terminal exploits!)
+            # Finite-horizon episodic GAE (frac_left in critic_obs -> zero bootstrap across resets)
             adv = torch.zeros_like(buf_rews)
             last_gae = torch.zeros(N, dtype=torch.float32, device=device)
             for t in reversed(range(T)):
@@ -549,14 +549,14 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Train Paper-Faithful OmniReset on MuJoCo Warp GPU.")
     parser.add_argument("--tasks", nargs="+", default=list(ALL5_TASKS), choices=list(ALL5_TASKS))
     parser.add_argument("--n-envs", type=int, default=1024)
-    parser.add_argument("--updates", type=int, default=400)
-    parser.add_argument("--rollout-steps", type=int, default=32)
-    parser.add_argument("--minibatch-size", type=int, default=4096)
-    parser.add_argument("--n-epochs", type=int, default=5)
+    parser.add_argument("--updates", type=int, default=300)
+    parser.add_argument("--rollout-steps", type=int, default=64)
+    parser.add_argument("--minibatch-size", type=int, default=2048)
+    parser.add_argument("--n-epochs", type=int, default=6)
     parser.add_argument("--eval-every", type=int, default=10)
     parser.add_argument("--lr", type=float, default=3e-4)
     parser.add_argument("--target-kl", type=float, default=0.03)
-    parser.add_argument("--gamma", type=float, default=0.99)
+    parser.add_argument("--gamma", type=float, default=0.992)
     parser.add_argument("--gae-lambda", type=float, default=0.95)
     parser.add_argument("--ent-coef", type=float, default=0.0)
     parser.add_argument("--sde-sample-freq", type=int, default=4)

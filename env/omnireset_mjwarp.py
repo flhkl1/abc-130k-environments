@@ -24,12 +24,11 @@ import torch
 
 from env.base_yam_env import GRIPPER_MAX_OPEN, TABLE_SURFACE_Z
 from env.omnireset_env import (
-    ACTOR_FRAME_DIM,
+    ACTOR_OBS_DIM,
     ALL5_TASKS,
-    CART_POS_SCALE,
-    CART_ROT_SCALE,
+    ARM_DELTA_SCALE,
     CRITIC_OBS_DIM,
-    HISTORY_LEN,
+    GRIP_DELTA_SCALE,
     LAMBDA_ABNORMAL,
     LAMBDA_ACT,
     LAMBDA_DIST,
@@ -37,9 +36,7 @@ from env.omnireset_env import (
     LAMBDA_REACH,
     LAMBDA_SUCCESS,
     LAMBDA_VEL,
-    MAX_DQ_PER_10HZ_STEP,
     RESET_FAMILIES,
-    TASK_MAX_STEPS_10HZ,
     TIP_OFFSET_LOCAL,
     OmniResetEnv,
 )
@@ -143,8 +140,6 @@ class MJWarpOmniResetVecEnv:
         self.right_jhigh = torch.tensor(ref._right_jhigh, dtype=torch.float32, device=self.device)
 
         self.tip_offset = torch.tensor(TIP_OFFSET_LOCAL, dtype=torch.float32, device=self.device)
-        self.rot_scale = torch.tensor(CART_ROT_SCALE, dtype=torch.float32, device=self.device)
-        self.eye6 = torch.eye(6, dtype=torch.float32, device=self.device)
 
         # Target object & goal geometry handles (exact match to CPU `evaluate_task`)
         self.target_body_id = ref.get_target_body_id()
@@ -155,23 +150,26 @@ class MJWarpOmniResetVecEnv:
         # Upload broad offline Uniform(D_R U D_NO U D_G U D_NG) reset bank to GPU once
         bank = ref.get_or_build_reset_bank()
         self.family_banks: dict[str, dict[str, torch.Tensor]] = {}
-        all_qpos, all_qvel, all_ctrl, all_lifted = [], [], [], []
+        all_qpos, all_qvel, all_ctrl, all_tgt, all_lifted = [], [], [], [], []
         for fam in RESET_FAMILIES:
             snaps = bank[fam]
             qp = torch.tensor(np.stack([s.qpos for s in snaps]), dtype=torch.float32, device=self.device)
             qv = torch.tensor(np.stack([s.qvel for s in snaps]), dtype=torch.float32, device=self.device)
             ct = torch.tensor(np.stack([s.ctrl for s in snaps]), dtype=torch.float32, device=self.device)
+            tg = torch.tensor(np.stack([s.target_14d for s in snaps]), dtype=torch.float32, device=self.device)
             el = torch.tensor([1.0 if s.ever_lifted else 0.0 for s in snaps], dtype=torch.float32, device=self.device)
-            self.family_banks[fam] = {"qpos": qp, "qvel": qv, "ctrl": ct, "ever_lifted": el}
+            self.family_banks[fam] = {"qpos": qp, "qvel": qv, "ctrl": ct, "target_14d": tg, "ever_lifted": el}
             all_qpos.append(qp)
             all_qvel.append(qv)
             all_ctrl.append(ct)
+            all_tgt.append(tg)
             all_lifted.append(el)
 
         self.uniform_bank = {
             "qpos": torch.cat(all_qpos, dim=0),
             "qvel": torch.cat(all_qvel, dim=0),
             "ctrl": torch.cat(all_ctrl, dim=0),
+            "target_14d": torch.cat(all_tgt, dim=0),
             "ever_lifted": torch.cat(all_lifted, dim=0),
         }
         # Exact nominal tabletop start (single state for strict deterministic eval)
@@ -180,6 +178,7 @@ class MJWarpOmniResetVecEnv:
             "qpos": torch.tensor(nom.qpos, dtype=torch.float32, device=self.device),
             "qvel": torch.tensor(nom.qvel, dtype=torch.float32, device=self.device),
             "ctrl": torch.tensor(nom.ctrl, dtype=torch.float32, device=self.device),
+            "target_14d": torch.tensor(nom.target_14d, dtype=torch.float32, device=self.device),
         }
 
         # Allocate MuJoCo Warp model & batched data on GPU with generous contact headroom
@@ -213,8 +212,8 @@ class MJWarpOmniResetVecEnv:
         self.step_counts = torch.zeros(self.n_envs, dtype=torch.long, device=self.device)
         self.ever_lifted = torch.zeros(self.n_envs, dtype=torch.bool, device=self.device)
         self.ever_succeeded = torch.zeros(self.n_envs, dtype=torch.bool, device=self.device)
+        self.target_14d = torch.zeros((self.n_envs, 14), dtype=torch.float32, device=self.device)
         self.prev_action = torch.zeros((self.n_envs, 14), dtype=torch.float32, device=self.device)
-        self.obs_history = torch.zeros((self.n_envs, HISTORY_LEN, ACTOR_FRAME_DIM), dtype=torch.float32, device=self.device)
 
         ref.close()
 
@@ -391,13 +390,16 @@ class MJWarpOmniResetVecEnv:
         return succ, exploit
 
     def _build_obs(self, reset_mask: torch.Tensor | None = None) -> tuple[torch.Tensor, torch.Tensor]:
+        del reset_mask
         arm_q, arm_qd = self._get_arm_q_and_qd()
+        target_err = self.target_14d - arm_q
         tip_l, tip_r = self._get_tips()
         obj_p, obj_x, obj_z, goal_p, _ = self._get_target_goal_and_theta()
 
-        frame = torch.cat(
+        actor_obs = torch.cat(
             [
                 arm_q,
+                target_err,
                 tip_l,
                 tip_r,
                 obj_p,
@@ -410,21 +412,8 @@ class MJWarpOmniResetVecEnv:
                 self.prev_action,
             ],
             dim=-1,
-        )  # (N, 55)
-        frame = torch.nan_to_num(frame, nan=0.0, posinf=10.0, neginf=-10.0)
-
-        if reset_mask is None:
-            # Roll history left and insert newest frame
-            self.obs_history = torch.roll(self.obs_history, shifts=-1, dims=1)
-            self.obs_history[:, -1, :] = frame
-        else:
-            # Roll non-reset envs, fill all 5 frames for reset envs
-            rolled = torch.roll(self.obs_history, shifts=-1, dims=1)
-            rolled[:, -1, :] = frame
-            filled = frame.unsqueeze(1).expand(-1, HISTORY_LEN, -1)
-            self.obs_history = torch.where(reset_mask.view(-1, 1, 1), filled, rolled)
-
-        actor_obs = self.obs_history.reshape(self.n_envs, self.actor_obs_dim)
+        )  # (N, 69)
+        actor_obs = torch.nan_to_num(actor_obs, nan=0.0, posinf=10.0, neginf=-10.0)
 
         if self.target_dof_adr >= 0:
             obj_vel = self.qvel_t[:, self.target_dof_adr : self.target_dof_adr + 6].clamp(-5.0, 5.0)
@@ -433,14 +422,14 @@ class MJWarpOmniResetVecEnv:
         frac_left = ((self.max_episode_steps - self.step_counts).clamp(min=0).float() / float(self.max_episode_steps)).unsqueeze(-1)
         critic_obs = torch.cat(
             [
-                frame,
+                actor_obs,
                 arm_qd.clamp(-10.0, 10.0),
                 obj_vel,
                 self.ever_lifted.float().unsqueeze(-1),
                 frac_left,
             ],
             dim=-1,
-        )  # (N, 77)
+        )  # (N, 91)
         critic_obs = torch.nan_to_num(critic_obs, nan=0.0, posinf=10.0, neginf=-10.0)
         return actor_obs, critic_obs
 
@@ -454,20 +443,15 @@ class MJWarpOmniResetVecEnv:
         """Reset specified worlds (or all worlds) from Uniform(D) or a specific family on GPU."""
         if env_ids is None:
             env_ids = torch.arange(self.n_envs, dtype=torch.long, device=self.device)
-            reset_mask = torch.ones(self.n_envs, dtype=torch.bool, device=self.device)
-        else:
-            if env_ids.numel() == 0:
-                return self.obs_history.reshape(self.n_envs, self.actor_obs_dim), self._build_obs(
-                    torch.zeros(self.n_envs, dtype=torch.bool, device=self.device)
-                )[1]
-            reset_mask = torch.zeros(self.n_envs, dtype=torch.bool, device=self.device)
-            reset_mask[env_ids] = True
+        elif env_ids.numel() == 0:
+            return self._build_obs()
 
         m = env_ids.numel()
         if mode == "eval":
             self.qpos_t[env_ids] = self.nominal_start["qpos"].unsqueeze(0).expand(m, -1)
             self.qvel_t[env_ids] = self.nominal_start["qvel"].unsqueeze(0).expand(m, -1)
             self.ctrl_t[env_ids] = self.nominal_start["ctrl"].unsqueeze(0).expand(m, -1)
+            self.target_14d[env_ids] = self.nominal_start["target_14d"].unsqueeze(0).expand(m, -1)
             self.ever_lifted[env_ids] = False
         else:
             src = self.uniform_bank if mode == "omnireset" else self.family_banks[mode]
@@ -476,6 +460,7 @@ class MJWarpOmniResetVecEnv:
             self.qpos_t[env_ids] = src["qpos"][idxs]
             self.qvel_t[env_ids] = src["qvel"][idxs]
             self.ctrl_t[env_ids] = src["ctrl"][idxs]
+            self.target_14d[env_ids] = src["target_14d"][idxs]
             self.ever_lifted[env_ids] = src["ever_lifted"][idxs] > 0.5
 
         if stagger_steps:
@@ -490,22 +475,7 @@ class MJWarpOmniResetVecEnv:
         with self.wp.ScopedDevice(str(self.device)):
             self.mjw.forward(self.m, self.d)
 
-        return self._build_obs(reset_mask=reset_mask)
-
-    def _batched_cart_to_dq(
-        self, jids: torch.Tensor, tip_pos: torch.Tensor, dx_6d: torch.Tensor, damping: float = 0.05
-    ) -> torch.Tensor:
-        """Exact batched analytical geometric Jacobian DLS on GPU for all `n_envs` worlds."""
-        p_j = self.xanchor_t[:, jids, :]  # (N, 6, 3)
-        a_j = self.xaxis_t[:, jids, :]    # (N, 6, 3)
-        r = tip_pos.unsqueeze(1) - p_j    # (N, 6, 3)
-        Jp = torch.cross(a_j, r, dim=-1).transpose(1, 2)  # (N, 3, 6)
-        Jr = a_j.transpose(1, 2)                          # (N, 3, 6)
-        J = torch.cat([Jp, Jr], dim=1)                    # (N, 6, 6)
-        JJt = torch.bmm(J, J.transpose(1, 2)) + (damping**2) * self.eye6.unsqueeze(0)
-        sol = torch.linalg.solve(JJt, dx_6d.unsqueeze(-1))
-        dq = torch.bmm(J.transpose(1, 2), sol).squeeze(-1)
-        return dq.clamp(-MAX_DQ_PER_10HZ_STEP, MAX_DQ_PER_10HZ_STEP)
+        return self._build_obs()
 
     def step(
         self, action: torch.Tensor, *, auto_reset_mode: str | None = "omnireset"
@@ -513,29 +483,20 @@ class MJWarpOmniResetVecEnv:
         act = action.clamp(-1.0, 1.0)
         self.step_counts += 1
 
-        # 10 Hz relative Cartesian EE deltas -> exact GPU analytical DLS joint targets + binary gripper
-        tip_l, tip_r = self._get_tips()
-        dx_l = torch.cat([act[:, 0:3] * CART_POS_SCALE, act[:, 3:6] * self.rot_scale], dim=-1)
-        dx_r = torch.cat([act[:, 7:10] * CART_POS_SCALE, act[:, 10:13] * self.rot_scale], dim=-1)
-        dq_l = self._batched_cart_to_dq(self.left_jids, tip_l, dx_l)
-        dq_r = self._batched_cart_to_dq(self.right_jids, tip_r, dx_r)
+        # Smooth 30 Hz bimanual joint-delta target integration (a=0 holds grasped state cleanly!)
+        self.target_14d[:, 0:6] = (self.target_14d[:, 0:6] + ARM_DELTA_SCALE * act[:, 0:6]).clamp(self.left_jlow, self.left_jhigh)
+        self.target_14d[:, 6:7] = (self.target_14d[:, 6:7] + GRIP_DELTA_SCALE * act[:, 6:7]).clamp(0.0, 1.0)
+        self.target_14d[:, 7:13] = (self.target_14d[:, 7:13] + ARM_DELTA_SCALE * act[:, 7:13]).clamp(self.right_jlow, self.right_jhigh)
+        self.target_14d[:, 13:14] = (self.target_14d[:, 13:14] + GRIP_DELTA_SCALE * act[:, 13:14]).clamp(0.0, 1.0)
 
-        arm_q_pre, _ = self._get_arm_q_and_qd()
-        prev_ctrl = self.ctrl_t.clone()
-        next_ctrl = prev_ctrl.clone()
-        next_ctrl[:, 0:6] = (arm_q_pre[:, 0:6] + dq_l).clamp(self.left_jlow, self.left_jhigh)
-        next_ctrl[:, 6:7] = 0.5 * (act[:, 6:7] + 1.0) * GRIPPER_MAX_OPEN
-        next_ctrl[:, 7:13] = (arm_q_pre[:, 7:13] + dq_r).clamp(self.right_jlow, self.right_jhigh)
-        next_ctrl[:, 13:14] = 0.5 * (act[:, 13:14] + 1.0) * GRIPPER_MAX_OPEN
+        self.ctrl_t[:, 0:6] = self.target_14d[:, 0:6]
+        self.ctrl_t[:, 6:7] = self.target_14d[:, 6:7] * GRIPPER_MAX_OPEN
+        self.ctrl_t[:, 7:13] = self.target_14d[:, 7:13]
+        self.ctrl_t[:, 13:14] = self.target_14d[:, 13:14] * GRIPPER_MAX_OPEN
 
-        # Smooth linear ramp across 12 substeps @ 120 Hz = 0.10 s (zero impulse jerk -> rock-solid grasp!)
+        # Step physics 4 substeps @ 120 Hz = 30.0 Hz (3x faster GPU FPS!)
         with self.wp.ScopedDevice(str(self.device)):
-            for k in range(1, self.substeps + 1):
-                u = float(k) / float(self.substeps)
-                self.ctrl_t[:, 0:6] = (1.0 - u) * prev_ctrl[:, 0:6] + u * next_ctrl[:, 0:6]
-                self.ctrl_t[:, 7:13] = (1.0 - u) * prev_ctrl[:, 7:13] + u * next_ctrl[:, 7:13]
-                self.ctrl_t[:, 6:7] = next_ctrl[:, 6:7]
-                self.ctrl_t[:, 13:14] = next_ctrl[:, 13:14]
+            for _ in range(self.substeps):
                 self.mjw.step(self.m, self.d)
 
         arm_q, arm_qd = self._get_arm_q_and_qd()

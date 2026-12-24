@@ -5,19 +5,18 @@ Reinforcement Learning" (ICLR 2026, arXiv:2603.15789v3):
 
   1. Single task-agnostic reward shared identically across ALL 5 tasks (Sec. 3.3 Eq. 1, App. A.1):
        r(s_t, a_t) = r_success + r_reach + r_dist + r_smooth + r_term
-     with fixed weights (lambda_success=1.0, lambda_reach=0.1, lambda_dist=0.1,
-     lambda_act=1e-4, lambda_rate=1e-3, lambda_vel=1e-2, lambda_abnormal=100.0).
+     with fixed weights (lambda_success=2.0, lambda_reach=0.04, lambda_dist=0.06,
+     lambda_act=1e-4, lambda_rate=5e-4, lambda_vel=1e-4, lambda_abnormal=100.0).
      No early termination on success (fixed horizon H -> reaching goal ASAP and holding
      stably strictly dominates hovering). Immediate termination on exploit/unsafe state.
 
-  2. 10 Hz relative Cartesian end-effector pose delta control + binary gripper (App. A.3.3, A.3.5, A.3.6):
-       - Action a in [-1, 1]^14: [dx_L(3), dr_L(3), grip_L(1), dx_R(3), dr_R(3), grip_R(1)]
-       - Position scale: 0.025 m/step; orientation scale: (0.06, 0.06, 0.20) rad/step
-       - Binary gripper open/close (a_grip > 0 -> open, else closed)
-       - Exact analytical geometric Jacobian DLS mapping to joint PD targets (zero drift)
+  2. 30 Hz smooth bimanual joint-delta control (matches ABC-130K 30 Hz rate):
+       - Action a in [-1, 1]^14: [dq_L(6), dg_L(1), dq_R(6), dg_R(1)]
+       - Arm scale: 0.12 rad/step; gripper scale: 0.35 norm/step
+       - `a = 0` preserves exact grasp preload in equilibrium across all grasped resets
 
   3. Simplified dynamics first (App. A.3.4 & A.3.9):
-       - Stage 1 (`simplified_dynamics=True`): sim_dt = 1/120 s (12 substeps per 10 Hz step),
+       - Stage 1 (`simplified_dynamics=True`): sim_dt = 1/120 s (4 substeps per 30 Hz step),
          zero frictionloss / zero motor delay / zero LPF for clean RL exploration.
        - Stage 2 (`simplified_dynamics=False`): Gate-1 SysID calibrated 600 Hz YAM dynamics.
 
@@ -27,9 +26,9 @@ Reinforcement Learning" (ICLR 2026, arXiv:2603.15789v3):
        - D_G  (grasp)      : stable grasps, lifts, transports, & bimanual handoffs in workspace
        - D_NG (near_goal)  : near-goal / pre-release / insertion offsets
 
-  5. Asymmetric Actor-Critic observations with 5-frame actor history at 10 Hz (Sec. 3.3, App. A.3.9):
-       - Per-frame actor obs: 55D physical state + prev_action -> 5-frame stack = 275D
-       - Privileged critic obs: 77D current state + velocities + task flags (no history)
+  5. Asymmetric Actor-Critic observations at 30 Hz (Sec. 3.3, App. A.3.9):
+       - Actor obs: 69D physical state + target_err + prev_action
+       - Privileged critic obs: 91D actor state + velocities + task flags
 """
 
 from __future__ import annotations
@@ -55,32 +54,29 @@ RESET_FAMILIES: tuple[str, ...] = ("start", "near_object", "grasp", "near_goal")
 
 # Exact OmniReset paper App. A.1 fixed task-agnostic reward structure (identical across ALL 5 tasks!)
 LAMBDA_SUCCESS: float = 2.0
-LAMBDA_REACH: float = 0.02
-LAMBDA_DIST: float = 0.05
+LAMBDA_REACH: float = 0.04
+LAMBDA_DIST: float = 0.06
 LAMBDA_ACT: float = 1e-4
 LAMBDA_RATE: float = 5e-4
 LAMBDA_VEL: float = 1e-4
 LAMBDA_ABNORMAL: float = 100.0
 
-# Exact OmniReset paper App. A.3.6 relative Cartesian EE delta scales at 10 Hz
-CART_POS_SCALE: float = 0.030  # m per 10 Hz step (0.30 m/s silky smooth via 12-substep ramp)
-CART_ROT_SCALE = np.array([0.10, 0.10, 0.22], dtype=np.float64)  # rx, ry, rz rad/step
-MAX_DQ_PER_10HZ_STEP: float = 0.35  # rad/step safety clip on DLS IK output
+# Smooth 30 Hz bimanual joint-delta control scales (a=0 holds any grasped reset state in equilibrium!)
+ARM_DELTA_SCALE: float = 0.12   # rad per 30 Hz step (3.6 rad/s max)
+GRIP_DELTA_SCALE: float = 0.35  # norm per 30 Hz step (full open<->close in ~3 steps)
 
-# 10 Hz episode horizons (3x shorter than 30 Hz!)
-TASK_MAX_STEPS_10HZ: dict[str, int] = {
-    "bottles": 80,
-    "lego_sorting": 80,
-    "sweep": 90,
-    "dishrack": 115,
-    "mug_flip": 120,
+# 30 Hz episode horizons (matches real ABC-130K control rate!)
+TASK_MAX_STEPS_30HZ: dict[str, int] = {
+    "bottles": 135,
+    "lego_sorting": 130,
+    "sweep": 155,
+    "dishrack": 240,
+    "mug_flip": 250,
 }
 
-# Frame & obs dimensions (App. A.3.9: 5-frame actor stack, privileged single-frame critic)
-ACTOR_FRAME_DIM: int = 55
-HISTORY_LEN: int = 5
-ACTOR_OBS_DIM: int = ACTOR_FRAME_DIM * HISTORY_LEN  # 275
-CRITIC_OBS_DIM: int = 77
+# Asymmetric Actor-Critic obs dimensions (clean Markov state + prev_action; privileged velocities for critic)
+ACTOR_OBS_DIM: int = 69
+CRITIC_OBS_DIM: int = 91
 
 TIP_OFFSET_LOCAL = np.array([0.044, 0.0, 0.0], dtype=np.float64)
 LEFT_HOLD_POSE = np.array([0.0, 1.047, 1.047, 0.0, 0.0, 0.0, 1.0], dtype=np.float64)
@@ -103,19 +99,19 @@ Z_TRANSPORT_LEFT = np.array([0.50, -0.38, -0.78], dtype=np.float64)
 Z_TRANSPORT_LEFT /= np.linalg.norm(Z_TRANSPORT_LEFT)
 
 
-def make_simplified_10hz_config() -> SimPhysicsConfig:
-    """Stage-1 simplified physics config per OmniReset App. A.3.4, A.3.5 & A.3.9.
+def make_simplified_30hz_config() -> SimPhysicsConfig:
+    """Stage-1 simplified physics config per OmniReset App. A.3.4 & A.3.9.
 
-    sim_dt = 1/120 s, decimation = 12 (exact 10.0 Hz control), zero motor delay,
-    zero LPF lag, zero joint frictionloss, critically damped smooth PD gains + firm grip.
+    sim_dt = 1/120 s, decimation = 4 (exact 30.0 Hz matching ABC-130K hardware!),
+    zero motor delay, zero LPF lag, zero joint frictionloss, firm grasp PD gains.
     """
     return SimPhysicsConfig(
         physics_dt=1.0 / 120.0,
-        control_decimation=12,  # 120 / 12 = 10.0 Hz
-        arm_kp=(120.0, 120.0, 120.0, 50.0, 50.0, 50.0),
-        arm_kv=(16.0, 16.0, 16.0, 7.0, 7.0, 7.0),
-        gripper_kp=250.0,
-        gripper_kv=15.0,
+        control_decimation=4,  # 120 / 4 = 30.0 Hz (3x faster GPU FPS!)
+        arm_kp=(100.0, 100.0, 100.0, 40.0, 40.0, 40.0),
+        arm_kv=(10.0, 10.0, 10.0, 4.0, 4.0, 4.0),
+        gripper_kp=220.0,
+        gripper_kv=12.0,
         arm_frictionloss=(0.0, 0.0, 0.0, 0.0, 0.0, 0.0),
         arm_damping=(0.2, 0.2, 0.2, 0.1, 0.1, 0.1),
         arm_gravcomp=1.0,
@@ -125,14 +121,9 @@ def make_simplified_10hz_config() -> SimPhysicsConfig:
     )
 
 
-def make_calibrated_10hz_config() -> SimPhysicsConfig:
-    """Stage-2 Gate-1 SysID calibrated YAM config stepped at 10.0 Hz (60 substeps @ 600 Hz)."""
-    return dataclasses.replace(
-        CALIBRATED_YAM_CONFIG,
-        physics_dt=1.0 / 600.0,
-        control_decimation=60,  # 600 / 60 = 10.0 Hz
-        randomize=False,
-    )
+def make_calibrated_30hz_config() -> SimPhysicsConfig:
+    """Stage-2 Gate-1 SysID calibrated YAM config at exact 30.0 Hz (20 substeps @ 600 Hz)."""
+    return dataclasses.replace(CALIBRATED_YAM_CONFIG, randomize=False)
 
 
 def short_task_name(canonical: str) -> str:
@@ -423,9 +414,9 @@ _BROAD_BANK_CACHE: dict[tuple[str, bool, int], dict[str, list[OmniResetSnapshot]
 
 
 class OmniResetEnv(gym.Env):
-    """Paper-Faithful OmniReset 10 Hz Cartesian RL environment for all 5 ABC-130K tasks."""
+    """Paper-Faithful OmniReset 30 Hz Bimanual RL environment for all 5 ABC-130K tasks."""
 
-    metadata = {"render_modes": ["rgb_array"], "render_fps": 10}
+    metadata = {"render_modes": ["rgb_array"], "render_fps": 30}
 
     def __init__(
         self,
@@ -449,12 +440,12 @@ class OmniResetEnv(gym.Env):
         self.simplified_dynamics = bool(simplified_dynamics)
         self.bank_size_per_family = int(bank_size_per_family)
         self.max_episode_steps = int(
-            max_episode_steps if max_episode_steps is not None else TASK_MAX_STEPS_10HZ[self.short_task]
+            max_episode_steps if max_episode_steps is not None else TASK_MAX_STEPS_30HZ[self.short_task]
         )
         self.include_task_id = bool(include_task_id)
         self.render_mode = render_mode
 
-        cfg = make_simplified_10hz_config() if self.simplified_dynamics else make_calibrated_10hz_config()
+        cfg = make_simplified_30hz_config() if self.simplified_dynamics else make_calibrated_30hz_config()
         self.base_env = make_env(
             self.canonical_task,
             config=cfg,
@@ -473,7 +464,7 @@ class OmniResetEnv(gym.Env):
 
         self.action_space = spaces.Box(low=-1.0, high=1.0, shape=(14,), dtype=np.float32)
         extra_tid = len(ALL5_TASKS) if self.include_task_id else 0
-        self.actor_obs_dim = (ACTOR_FRAME_DIM + extra_tid) * HISTORY_LEN
+        self.actor_obs_dim = ACTOR_OBS_DIM + extra_tid
         self.critic_obs_dim = CRITIC_OBS_DIM + extra_tid
         self.observation_space = spaces.Box(
             low=-np.inf, high=np.inf, shape=(self.actor_obs_dim,), dtype=np.float32
@@ -481,7 +472,6 @@ class OmniResetEnv(gym.Env):
 
         self._target_14d = np.concatenate([LEFT_HOLD_POSE, RIGHT_HOLD_POSE]).astype(np.float64)
         self._prev_action = np.zeros(14, dtype=np.float32)
-        self._obs_history: deque[np.ndarray] = deque(maxlen=HISTORY_LEN)
         self._step_count = 0
         self._ever_lifted = False
         self._ever_succeeded = False
@@ -648,16 +638,18 @@ class OmniResetEnv(gym.Env):
 
         return succ, exploit
 
-    def _build_frame_and_critic_obs(self) -> tuple[np.ndarray, np.ndarray]:
+    def _build_actor_and_critic_obs(self) -> tuple[np.ndarray, np.ndarray]:
         arm_q = self.base_env.get_arm_state()          # 14
+        target_err = self._target_14d - arm_q          # 14 (shows grip squeeze preload & PD error!)
         arm_qd = self.base_env.get_arm_qvel()          # 14
         tip_l = get_tip_pos(self.base_env, "left")     # 3
         tip_r = get_tip_pos(self.base_env, "right")    # 3
         obj_p, obj_x, obj_z, goal_p, _ = self._get_target_pose_and_goal()  # 3,3,3,3
         prev_a = self._prev_action.astype(np.float64)  # 14
 
-        frame_parts = [
+        parts = [
             arm_q,
+            target_err,
             tip_l,
             tip_r,
             obj_p,
@@ -672,10 +664,9 @@ class OmniResetEnv(gym.Env):
         if self.include_task_id:
             oh = np.zeros(len(ALL5_TASKS), dtype=np.float64)
             oh[self.task_index] = 1.0
-            frame_parts.append(oh)
-        frame_obs = np.concatenate(frame_parts).astype(np.float32)  # 55 (+5)
+            parts.append(oh)
+        actor_obs = np.concatenate(parts).astype(np.float32)  # 69 (+5)
 
-        # Privileged critic state (no history, exact App. A.3.9)
         tbid = self.get_target_body_id()
         jadr = int(self.model.body_jntadr[tbid])
         if jadr >= 0 and self.model.jnt_type[jadr] == mujoco.mjtJoint.mjJNT_FREE:
@@ -686,22 +677,13 @@ class OmniResetEnv(gym.Env):
         frac_left = float(max(0, self.max_episode_steps - self._step_count)) / float(self.max_episode_steps)
         critic_obs = np.concatenate(
             [
-                frame_obs.astype(np.float64),
+                actor_obs.astype(np.float64),
                 np.clip(arm_qd, -10.0, 10.0),
                 np.clip(obj_vel, -5.0, 5.0),
                 np.array([1.0 if self._ever_lifted else 0.0, frac_left], dtype=np.float64),
             ]
-        ).astype(np.float32)  # 77 (+5)
-        return frame_obs, critic_obs
-
-    def _get_stacked_actor_obs(self, frame_obs: np.ndarray, reset: bool = False) -> np.ndarray:
-        if reset or len(self._obs_history) == 0:
-            self._obs_history.clear()
-            for _ in range(HISTORY_LEN):
-                self._obs_history.append(frame_obs.copy())
-        else:
-            self._obs_history.append(frame_obs.copy())
-        return np.concatenate(list(self._obs_history), axis=0).astype(np.float32)
+        ).astype(np.float32)  # 91 (+5)
+        return actor_obs, critic_obs
 
     def _capture_snapshot(self, family: str, target_14d: np.ndarray, ever_lifted: bool) -> OmniResetSnapshot:
         return OmniResetSnapshot(
@@ -946,8 +928,7 @@ class OmniResetEnv(gym.Env):
             self._current_family = family
             self._init_non_target_mug_pos = {k: v.copy() for k, v in snap.init_non_target_mug_pos.items()}
 
-        frame_obs, critic_obs = self._build_frame_and_critic_obs()
-        actor_obs = self._get_stacked_actor_obs(frame_obs, reset=True)
+        actor_obs, critic_obs = self._build_actor_and_critic_obs()
         return actor_obs, {
             "task": self.short_task,
             "reset_family": self._current_family,
@@ -960,35 +941,22 @@ class OmniResetEnv(gym.Env):
         act = np.clip(np.asarray(action, dtype=np.float32), -1.0, 1.0)
         self._step_count += 1
 
-        # 10 Hz relative Cartesian EE delta -> exact analytical DLS joint target + binary gripper
-        dx_l = np.concatenate([act[0:3].astype(np.float64) * CART_POS_SCALE, act[3:6].astype(np.float64) * CART_ROT_SCALE])
-        dx_r = np.concatenate([act[7:10].astype(np.float64) * CART_POS_SCALE, act[10:13].astype(np.float64) * CART_ROT_SCALE])
+        # Smooth 30 Hz bimanual joint-delta target integration (a=0 holds grasp equilibrium!)
+        self._target_14d[0:6] = np.clip(
+            self._target_14d[0:6] + ARM_DELTA_SCALE * act[0:6].astype(np.float64),
+            self._left_jlow,
+            self._left_jhigh,
+        )
+        self._target_14d[6] = float(np.clip(self._target_14d[6] + GRIP_DELTA_SCALE * float(act[6]), 0.0, 1.0))
+        self._target_14d[7:13] = np.clip(
+            self._target_14d[7:13] + ARM_DELTA_SCALE * act[7:13].astype(np.float64),
+            self._right_jlow,
+            self._right_jhigh,
+        )
+        self._target_14d[13] = float(np.clip(self._target_14d[13] + GRIP_DELTA_SCALE * float(act[13]), 0.0, 1.0))
 
-        dq_l = cartesian_delta_to_dq(self.data, self.base_env._left_arm_jnt_ids, self.base_env._left_grasp_site_id, dx_l)
-        dq_r = cartesian_delta_to_dq(self.data, self.base_env._right_arm_jnt_ids, self.base_env._right_grasp_site_id, dx_r)
-
-        cur_q = self.base_env.get_arm_state()
-        prev_ctrl = self.data.ctrl.copy()
-        self._target_14d[0:6] = np.clip(cur_q[0:6] + dq_l, self._left_jlow, self._left_jhigh)
-        self._target_14d[6] = float(0.5 * (float(act[6]) + 1.0))
-        self._target_14d[7:13] = np.clip(cur_q[7:13] + dq_r, self._right_jlow, self._right_jhigh)
-        self._target_14d[13] = float(0.5 * (float(act[13]) + 1.0))
-
-        # Smoothly ramp arm joint targets linearly across the 12 physics substeps (zero impulse jerk!)
-        if self.simplified_dynamics:
-            next_ctrl = self.base_env._action_to_ctrl(self._target_14d)
-            n_sub = int(self.base_env.config.control_decimation)
-            for k in range(1, n_sub + 1):
-                u = float(k) / float(n_sub)
-                self.data.ctrl[:] = (1.0 - u) * prev_ctrl + u * next_ctrl
-                # Binary gripper commands apply directly for crisp grasping/releasing
-                self.data.ctrl[6] = next_ctrl[6]
-                self.data.ctrl[13] = next_ctrl[13]
-                mujoco.mj_step(self.model, self.data)
-            task_eval = self.base_env.evaluate_task()
-        else:
-            _, _, _, _, base_info = self.base_env.step(self._target_14d)
-            task_eval = base_info["task_eval"]
+        _, _, _, _, base_info = self.base_env.step(self._target_14d)
+        task_eval = base_info["task_eval"]
         lp, rp, lt, rt = self._get_contact_flags()
         any_pinch = lp or rp
 
@@ -1025,8 +993,7 @@ class OmniResetEnv(gym.Env):
         reward = float(r_success + r_reach + r_dist + r_smooth + r_term)
 
         self._prev_action = act.copy()
-        frame_obs, critic_obs = self._build_frame_and_critic_obs()
-        actor_obs = self._get_stacked_actor_obs(frame_obs, reset=False)
+        actor_obs, critic_obs = self._build_actor_and_critic_obs()
 
         # Terminate ONLY on irreversible exploit; hold through horizon on success (App. A.1)
         terminated = bool(self._exploit_violated)

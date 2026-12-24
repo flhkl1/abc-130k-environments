@@ -136,9 +136,7 @@ def _rollout_frames(
         obs, _r, term, trunc, info = env.step(act)
         steps = t + 1
         renderer.update_scene(env.data, camera=cam)
-        fr = renderer.render().copy()
-        # 10 Hz -> 30 fps (3 frames per 0.1s step)
-        frames.extend([fr, fr.copy(), fr.copy()])
+        frames.append(renderer.render().copy())
 
         if info["exploit"]:
             exploit = True
@@ -303,7 +301,7 @@ def main() -> None:
 
         n_fr = len(after_frs)
         label = TASK_LABELS[task]
-        done_frame_start = after_info["first_succ_step"] * 3 if after_info["clean_success"] else n_fr + 1
+        done_frame_start = after_info["first_succ_step"] if after_info["clean_success"] else n_fr + 1
         task_ba: list[np.ndarray] = []
         task_show: list[np.ndarray] = []
         for k in range(n_fr):
