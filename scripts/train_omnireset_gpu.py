@@ -431,9 +431,9 @@ def train_task_gpu(
 
         mean_kl = kl_sum / max(1, n_mb)
         if mean_kl > target_kl * 2.0:
-            cur_lr = max(5e-5, cur_lr / 1.5)
+            cur_lr = max(1e-4, cur_lr / 1.3)
         elif mean_kl < target_kl * 0.5:
-            cur_lr = min(1e-3, cur_lr * 1.2)
+            cur_lr = min(6e-4, cur_lr * 1.15)
         for pg in optimizer.param_groups:
             pg["lr"] = cur_lr
 
@@ -555,7 +555,7 @@ def main() -> None:
     parser.add_argument("--n-epochs", type=int, default=5)
     parser.add_argument("--eval-every", type=int, default=10)
     parser.add_argument("--lr", type=float, default=3e-4)
-    parser.add_argument("--target-kl", type=float, default=0.015)
+    parser.add_argument("--target-kl", type=float, default=0.03)
     parser.add_argument("--gamma", type=float, default=0.99)
     parser.add_argument("--gae-lambda", type=float, default=0.95)
     parser.add_argument("--ent-coef", type=float, default=0.0)

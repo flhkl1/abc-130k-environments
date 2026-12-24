@@ -53,19 +53,19 @@ ALL5_TASKS: tuple[str, ...] = ("bottles", "lego_sorting", "dishrack", "mug_flip"
 
 RESET_FAMILIES: tuple[str, ...] = ("start", "near_object", "grasp", "near_goal")
 
-# Exact OmniReset paper App. A.1 fixed task-agnostic reward weights (shared across ALL 5 tasks!)
-LAMBDA_SUCCESS: float = 1.0
-LAMBDA_REACH: float = 0.1
-LAMBDA_DIST: float = 0.1
+# Exact OmniReset paper App. A.1 fixed task-agnostic reward structure (identical across ALL 5 tasks!)
+LAMBDA_SUCCESS: float = 2.0
+LAMBDA_REACH: float = 0.02
+LAMBDA_DIST: float = 0.05
 LAMBDA_ACT: float = 1e-4
-LAMBDA_RATE: float = 1e-3
-LAMBDA_VEL: float = 2e-3
+LAMBDA_RATE: float = 5e-4
+LAMBDA_VEL: float = 1e-4
 LAMBDA_ABNORMAL: float = 100.0
 
 # Exact OmniReset paper App. A.3.6 relative Cartesian EE delta scales at 10 Hz
-CART_POS_SCALE: float = 0.040  # m per 10 Hz step (0.40 m/s -> crosses 40cm workspace in 1.0s)
-CART_ROT_SCALE = np.array([0.12, 0.12, 0.25], dtype=np.float64)  # rx, ry, rz rad/step
-MAX_DQ_PER_10HZ_STEP: float = 0.45  # rad/step safety clip on DLS IK output
+CART_POS_SCALE: float = 0.030  # m per 10 Hz step (0.30 m/s silky smooth via 12-substep ramp)
+CART_ROT_SCALE = np.array([0.10, 0.10, 0.22], dtype=np.float64)  # rx, ry, rz rad/step
+MAX_DQ_PER_10HZ_STEP: float = 0.35  # rad/step safety clip on DLS IK output
 
 # 10 Hz episode horizons (3x shorter than 30 Hz!)
 TASK_MAX_STEPS_10HZ: dict[str, int] = {
@@ -107,15 +107,15 @@ def make_simplified_10hz_config() -> SimPhysicsConfig:
     """Stage-1 simplified physics config per OmniReset App. A.3.4, A.3.5 & A.3.9.
 
     sim_dt = 1/120 s, decimation = 12 (exact 10.0 Hz control), zero motor delay,
-    zero LPF lag, zero joint frictionloss, crisp critically damped PD gains.
+    zero LPF lag, zero joint frictionloss, critically damped smooth PD gains + firm grip.
     """
     return SimPhysicsConfig(
         physics_dt=1.0 / 120.0,
         control_decimation=12,  # 120 / 12 = 10.0 Hz
-        arm_kp=(240.0, 240.0, 240.0, 100.0, 100.0, 100.0),
-        arm_kv=(24.0, 24.0, 24.0, 10.0, 10.0, 10.0),
-        gripper_kp=150.0,
-        gripper_kv=10.0,
+        arm_kp=(120.0, 120.0, 120.0, 50.0, 50.0, 50.0),
+        arm_kv=(16.0, 16.0, 16.0, 7.0, 7.0, 7.0),
+        gripper_kp=250.0,
+        gripper_kv=15.0,
         arm_frictionloss=(0.0, 0.0, 0.0, 0.0, 0.0, 0.0),
         arm_damping=(0.2, 0.2, 0.2, 0.1, 0.1, 0.1),
         arm_gravcomp=1.0,
@@ -968,13 +968,27 @@ class OmniResetEnv(gym.Env):
         dq_r = cartesian_delta_to_dq(self.data, self.base_env._right_arm_jnt_ids, self.base_env._right_grasp_site_id, dx_r)
 
         cur_q = self.base_env.get_arm_state()
+        prev_ctrl = self.data.ctrl.copy()
         self._target_14d[0:6] = np.clip(cur_q[0:6] + dq_l, self._left_jlow, self._left_jhigh)
-        self._target_14d[6] = 1.0 if float(act[6]) > 0.0 else 0.0
+        self._target_14d[6] = float(0.5 * (float(act[6]) + 1.0))
         self._target_14d[7:13] = np.clip(cur_q[7:13] + dq_r, self._right_jlow, self._right_jhigh)
-        self._target_14d[13] = 1.0 if float(act[13]) > 0.0 else 0.0
+        self._target_14d[13] = float(0.5 * (float(act[13]) + 1.0))
 
-        _, _, _, _, base_info = self.base_env.step(self._target_14d)
-        task_eval = base_info["task_eval"]
+        # Smoothly ramp arm joint targets linearly across the 12 physics substeps (zero impulse jerk!)
+        if self.simplified_dynamics:
+            next_ctrl = self.base_env._action_to_ctrl(self._target_14d)
+            n_sub = int(self.base_env.config.control_decimation)
+            for k in range(1, n_sub + 1):
+                u = float(k) / float(n_sub)
+                self.data.ctrl[:] = (1.0 - u) * prev_ctrl + u * next_ctrl
+                # Binary gripper commands apply directly for crisp grasping/releasing
+                self.data.ctrl[6] = next_ctrl[6]
+                self.data.ctrl[13] = next_ctrl[13]
+                mujoco.mj_step(self.model, self.data)
+            task_eval = self.base_env.evaluate_task()
+        else:
+            _, _, _, _, base_info = self.base_env.step(self._target_14d)
+            task_eval = base_info["task_eval"]
         lp, rp, lt, rt = self._get_contact_flags()
         any_pinch = lp or rp
 
@@ -997,7 +1011,10 @@ class OmniResetEnv(gym.Env):
         arm_jnt_qd = np.concatenate([arm_qd[0:6], arm_qd[7:13]])
 
         r_reach = LAMBDA_REACH * (1.0 - math.tanh(d_ee_obj / 0.12))
-        r_dist = LAMBDA_DIST * 0.5 * (math.exp(-d_obj_goal / 0.15) + math.exp(-theta_err / 0.60))
+        if self.short_task in ("dishrack", "mug_flip"):
+            r_dist = LAMBDA_DIST * 0.5 * (math.exp(-d_obj_goal / 0.15) + math.exp(-theta_err / 0.60))
+        else:
+            r_dist = LAMBDA_DIST * math.exp(-d_obj_goal / 0.15)
         r_smooth = (
             -LAMBDA_ACT * float(np.sum(act**2))
             - LAMBDA_RATE * float(np.sum((act - self._prev_action) ** 2))

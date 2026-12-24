@@ -329,8 +329,8 @@ class MJWarpOmniResetVecEnv:
     ) -> tuple[torch.Tensor, torch.Tensor]:
         d_l = torch.linalg.norm(tip_l - obj_p, dim=-1)
         d_r = torch.linalg.norm(tip_r - obj_p, dim=-1)
-        # Released iff neither closed gripper is overlapping the target object
-        released = ((arm_q[:, 6] > 0.55) | (d_l > self.clear_r)) & ((arm_q[:, 13] > 0.55) | (d_r > self.clear_r))
+        # Released iff neither closed gripper is overlapping the target object (0.88 > 54mm bottle width!)
+        released = ((arm_q[:, 6] > 0.88) | (d_l > self.clear_r)) & ((arm_q[:, 13] > 0.88) | (d_r > self.clear_r))
 
         # Lift tracking (for mug_flip anti-cheat & critic feature)
         held_near = ((arm_q[:, 6] < 0.65) & (d_l < self.clear_r + 0.02)) | ((arm_q[:, 13] < 0.65) & (d_r < self.clear_r + 0.02))
@@ -521,19 +521,21 @@ class MJWarpOmniResetVecEnv:
         dq_r = self._batched_cart_to_dq(self.right_jids, tip_r, dx_r)
 
         arm_q_pre, _ = self._get_arm_q_and_qd()
-        tgt_ql = (arm_q_pre[:, 0:6] + dq_l).clamp(self.left_jlow, self.left_jhigh)
-        tgt_gl = torch.where(act[:, 6:7] > 0.0, GRIPPER_MAX_OPEN, 0.0)
-        tgt_qr = (arm_q_pre[:, 7:13] + dq_r).clamp(self.right_jlow, self.right_jhigh)
-        tgt_gr = torch.where(act[:, 13:14] > 0.0, GRIPPER_MAX_OPEN, 0.0)
+        prev_ctrl = self.ctrl_t.clone()
+        next_ctrl = prev_ctrl.clone()
+        next_ctrl[:, 0:6] = (arm_q_pre[:, 0:6] + dq_l).clamp(self.left_jlow, self.left_jhigh)
+        next_ctrl[:, 6:7] = 0.5 * (act[:, 6:7] + 1.0) * GRIPPER_MAX_OPEN
+        next_ctrl[:, 7:13] = (arm_q_pre[:, 7:13] + dq_r).clamp(self.right_jlow, self.right_jhigh)
+        next_ctrl[:, 13:14] = 0.5 * (act[:, 13:14] + 1.0) * GRIPPER_MAX_OPEN
 
-        self.ctrl_t[:, 0:6] = tgt_ql
-        self.ctrl_t[:, 6:7] = tgt_gl
-        self.ctrl_t[:, 7:13] = tgt_qr
-        self.ctrl_t[:, 13:14] = tgt_gr
-
-        # Step physics 12 substeps @ 120 Hz = 0.10 s (10 Hz policy step!)
+        # Smooth linear ramp across 12 substeps @ 120 Hz = 0.10 s (zero impulse jerk -> rock-solid grasp!)
         with self.wp.ScopedDevice(str(self.device)):
-            for _ in range(self.substeps):
+            for k in range(1, self.substeps + 1):
+                u = float(k) / float(self.substeps)
+                self.ctrl_t[:, 0:6] = (1.0 - u) * prev_ctrl[:, 0:6] + u * next_ctrl[:, 0:6]
+                self.ctrl_t[:, 7:13] = (1.0 - u) * prev_ctrl[:, 7:13] + u * next_ctrl[:, 7:13]
+                self.ctrl_t[:, 6:7] = next_ctrl[:, 6:7]
+                self.ctrl_t[:, 13:14] = next_ctrl[:, 13:14]
                 self.mjw.step(self.m, self.d)
 
         arm_q, arm_qd = self._get_arm_q_and_qd()
@@ -550,7 +552,10 @@ class MJWarpOmniResetVecEnv:
         d_obj_goal = torch.linalg.norm(obj_p - goal_p, dim=-1)
         arm_jnt_qd = torch.cat([arm_qd[:, 0:6], arm_qd[:, 7:13]], dim=-1).clamp(-10.0, 10.0)
         r_reach = LAMBDA_REACH * (1.0 - torch.tanh(d_ee_obj / 0.12))
-        r_dist = LAMBDA_DIST * 0.5 * (torch.exp(-d_obj_goal / 0.15) + torch.exp(-theta_err / 0.60))
+        if self.short_task in ("dishrack", "mug_flip"):
+            r_dist = LAMBDA_DIST * 0.5 * (torch.exp(-d_obj_goal / 0.15) + torch.exp(-theta_err / 0.60))
+        else:
+            r_dist = LAMBDA_DIST * torch.exp(-d_obj_goal / 0.15)
         r_smooth = (
             -LAMBDA_ACT * (act**2).sum(dim=-1)
             - LAMBDA_RATE * ((act - self.prev_action) ** 2).sum(dim=-1)
