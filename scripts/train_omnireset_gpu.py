@@ -341,6 +341,7 @@ def train_task_gpu(
     m0 = evaluate_gpu_families(env, policy)
     history.append({"update": 0, "timesteps": 0, "elapsed_min": 0.0, **m0})
     save_policy_checkpoint(save_dir / "best_model.pt", policy, meta)
+    (save_dir / "metrics.json").write_text(json.dumps({"task": task, "history": history}, indent=2))
     fs = m0["family_success"]
     print(
         f"[{task:12s}] upd=   0 steps=         0 ( 0.0m) | START(nom/broad)={100*m0['eval_start_nom']:5.1f}%/{100*m0['eval_start_broad']:5.1f}% | "

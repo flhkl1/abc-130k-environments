@@ -182,13 +182,14 @@ class MJWarpOmniResetVecEnv:
             "ctrl": torch.tensor(nom.ctrl, dtype=torch.float32, device=self.device),
         }
 
-        # Allocate MuJoCo Warp model & batched data on GPU
-        # Dynamically size contact/constraint buffers from actual mj_data.ncon / mj_data.nefc
+        # Allocate MuJoCo Warp model & batched data on GPU with generous contact headroom
         mujoco.mj_forward(mj_model, mj_data)
-        ncon_pw = max(128, int(mj_data.ncon * 2.5) + 64)
-        nj_pw = max(320, int(mj_data.nefc * 1.8) + 256)
+        ncon_pw = max(256, int(mj_data.ncon * 3.0) + 128)
+        nj_pw = max(1024, int(mj_data.nefc * 2.5) + 512)
         with wp.ScopedDevice(str(self.device)):
             self.m = mjw.put_model(mj_model)
+            if hasattr(self.m.opt, "warn_overflow"):
+                self.m.opt.warn_overflow = 0
             self.d = _alloc_mjw_data(mjw, mj_model, mj_data, self.n_envs, ncon_pw, nj_pw)
             mjw.forward(self.m, self.d)
 
