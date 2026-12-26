@@ -189,6 +189,31 @@ class MJWarpOmniResetVecEnv:
             "target_14d": torch.tensor(nom.target_14d, dtype=torch.float32, device=self.device),
         }
 
+        # Ordered K=12 progress slices over the SAME offline reset bank (for optional --reset-sampler frontier!)
+        self.n_frontier_slices = 12
+        self.frontier_slices: list[dict[str, torch.Tensor]] = []
+        # Slice 0 = broad start bank; Slices 1..11 = ordered quantile slices of trajectory states (progress_frac > 0)
+        self.frontier_slices.append(self.family_banks["start"])
+        traj_snaps = [s for fam in ("near_object", "grasp", "near_goal") for s in bank[fam]]
+        traj_snaps.sort(key=lambda s: float(s.progress_frac))
+        n_traj = len(traj_snaps)
+        for s_idx in range(self.n_frontier_slices - 1):
+            lo = int(s_idx * n_traj / (self.n_frontier_slices - 1))
+            hi = max(lo + 1, int((s_idx + 1) * n_traj / (self.n_frontier_slices - 1)))
+            chunk = traj_snaps[lo:hi]
+            self.frontier_slices.append(
+                {
+                    "qpos": torch.tensor(np.stack([s.qpos for s in chunk]), dtype=torch.float32, device=self.device),
+                    "qvel": torch.tensor(np.stack([s.qvel for s in chunk]), dtype=torch.float32, device=self.device),
+                    "ctrl": torch.tensor(np.stack([s.ctrl for s in chunk]), dtype=torch.float32, device=self.device),
+                    "target_14d": torch.tensor(np.stack([s.target_14d for s in chunk]), dtype=torch.float32, device=self.device),
+                    "ever_lifted": torch.tensor([1.0 if s.ever_lifted else 0.0 for s in chunk], dtype=torch.float32, device=self.device),
+                }
+            )
+        self.frontier_idx: int = self.n_frontier_slices - 1
+        self.slice_ema = np.zeros(self.n_frontier_slices, dtype=np.float64)
+        self.slice_counts = np.zeros(self.n_frontier_slices, dtype=np.int64)
+
         # Allocate MuJoCo Warp model & batched data on GPU with generous contact headroom
         mujoco.mj_forward(mj_model, mj_data)
         ncon_pw = max(320, int(mj_data.ncon * 3.5) + 192)
@@ -222,6 +247,7 @@ class MJWarpOmniResetVecEnv:
         self.ever_succeeded = torch.zeros(self.n_envs, dtype=torch.bool, device=self.device)
         self.target_14d = torch.zeros((self.n_envs, 14), dtype=torch.float32, device=self.device)
         self.prev_action = torch.zeros((self.n_envs, 14), dtype=torch.float32, device=self.device)
+        self.env_slice_id = torch.full((self.n_envs,), self.frontier_idx, dtype=torch.long, device=self.device)
 
         ref.close()
 
@@ -461,6 +487,58 @@ class MJWarpOmniResetVecEnv:
             self.ctrl_t[env_ids] = self.nominal_start["ctrl"].unsqueeze(0).expand(m, -1)
             self.target_14d[env_ids] = self.nominal_start["target_14d"].unsqueeze(0).expand(m, -1)
             self.ever_lifted[env_ids] = False
+        elif mode == "frontier":
+            # Reverse-frontier OmniReset: 65% active frontier, 25% rehearsal on solved slices, 10% START grounding
+            K = self.n_frontier_slices
+            f = self.frontier_idx
+            u = torch.rand(m, generator=self.rng, device=self.device)
+            chosen_slices = torch.full((m,), f, dtype=torch.long, device=self.device)
+            if f == 0:
+                # Reached START: 45% exact nominal start, 35% broad start (slice 0), 20% rehearsal across 1..K-1
+                nom_mask = u < 0.45
+                reh_mask = u >= 0.80
+                if reh_mask.any():
+                    chosen_slices[reh_mask] = torch.randint(1, K, (int(reh_mask.sum().item()),), generator=self.rng, device=self.device)
+                # Populate slice-based envs first, then overwrite exact nominal start subset
+                for k_id in torch.unique(chosen_slices).tolist():
+                    sub_m = chosen_slices == k_id
+                    sub_ids = env_ids[sub_m]
+                    src = self.frontier_slices[int(k_id)]
+                    idxs = torch.randint(0, src["qpos"].shape[0], (sub_ids.numel(),), generator=self.rng, device=self.device)
+                    self.qpos_t[sub_ids] = src["qpos"][idxs]
+                    self.qvel_t[sub_ids] = src["qvel"][idxs]
+                    self.ctrl_t[sub_ids] = src["ctrl"][idxs]
+                    self.target_14d[sub_ids] = src["target_14d"][idxs]
+                    self.ever_lifted[sub_ids] = src["ever_lifted"][idxs] > 0.5
+                if nom_mask.any():
+                    nom_ids = env_ids[nom_mask]
+                    nm = nom_ids.numel()
+                    self.qpos_t[nom_ids] = self.nominal_start["qpos"].unsqueeze(0).expand(nm, -1)
+                    self.qvel_t[nom_ids] = self.nominal_start["qvel"].unsqueeze(0).expand(nm, -1)
+                    self.ctrl_t[nom_ids] = self.nominal_start["ctrl"].unsqueeze(0).expand(nm, -1)
+                    self.target_14d[nom_ids] = self.nominal_start["target_14d"].unsqueeze(0).expand(nm, -1)
+                    self.ever_lifted[nom_ids] = False
+            else:
+                # 65% active frontier f, 10% f+1 overlap (if available), 15% rehearsal (f+1..K-1), 10% START (0)
+                start_mask = u >= 0.90
+                chosen_slices[start_mask] = 0
+                if f < K - 1:
+                    overlap_mask = (u >= 0.65) & (u < 0.75)
+                    chosen_slices[overlap_mask] = f + 1
+                    reh_mask = (u >= 0.75) & (u < 0.90)
+                    if reh_mask.any():
+                        chosen_slices[reh_mask] = torch.randint(f + 1, K, (int(reh_mask.sum().item()),), generator=self.rng, device=self.device)
+                for k_id in torch.unique(chosen_slices).tolist():
+                    sub_m = chosen_slices == k_id
+                    sub_ids = env_ids[sub_m]
+                    src = self.frontier_slices[int(k_id)]
+                    idxs = torch.randint(0, src["qpos"].shape[0], (sub_ids.numel(),), generator=self.rng, device=self.device)
+                    self.qpos_t[sub_ids] = src["qpos"][idxs]
+                    self.qvel_t[sub_ids] = src["qvel"][idxs]
+                    self.ctrl_t[sub_ids] = src["ctrl"][idxs]
+                    self.target_14d[sub_ids] = src["target_14d"][idxs]
+                    self.ever_lifted[sub_ids] = src["ever_lifted"][idxs] > 0.5
+            self.env_slice_id[env_ids] = chosen_slices
         else:
             src = self.uniform_bank if mode == "omnireset" else self.family_banks[mode]
             bank_n = src["qpos"].shape[0]
@@ -549,6 +627,23 @@ class MJWarpOmniResetVecEnv:
 
         if auto_reset_mode is not None and dones.any():
             done_ids = torch.nonzero(dones, as_tuple=False).squeeze(-1)
+            if auto_reset_mode == "frontier":
+                # Update per-slice EMA success rates before resetting completed episodes
+                d_slices = self.env_slice_id[done_ids].detach().cpu().numpy()
+                d_succ = self.ever_succeeded[done_ids].detach().cpu().numpy().astype(np.float64)
+                for sl in np.unique(d_slices):
+                    mask = d_slices == sl
+                    cnt = int(mask.sum())
+                    rate = float(d_succ[mask].mean())
+                    alpha = min(0.35, 0.04 * cnt)
+                    self.slice_ema[sl] = (1.0 - alpha) * self.slice_ema[sl] + alpha * rate
+                    self.slice_counts[sl] += cnt
+                f = self.frontier_idx
+                if f > 0 and self.slice_counts[f] >= 32 and self.slice_ema[f] >= 0.72:
+                    self.frontier_idx = f - 1
+                    self.slice_counts[self.frontier_idx] = 0
+                elif f < self.n_frontier_slices - 1 and self.slice_counts[f + 1] >= 48 and self.slice_ema[f + 1] < 0.40:
+                    self.frontier_idx = f + 1
             actor_obs, critic_obs = self.reset_envs(done_ids, mode=auto_reset_mode, stagger_steps=False)
         else:
             actor_obs, critic_obs = self._build_obs(reset_mask=None)

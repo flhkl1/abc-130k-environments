@@ -203,6 +203,7 @@ def evaluate_gpu_families(
     saved_lifted = env.ever_lifted.clone()
     saved_succ = env.ever_succeeded.clone()
     saved_prev_a = env.prev_action.clone()
+    saved_slice = env.env_slice_id.clone()
 
     k = min(n_eval_envs, env.n_envs)
     results: dict[str, float] = {}
@@ -239,6 +240,7 @@ def evaluate_gpu_families(
     env.ever_lifted.copy_(saved_lifted)
     env.ever_succeeded.copy_(saved_succ)
     env.prev_action.copy_(saved_prev_a)
+    env.env_slice_id.copy_(saved_slice)
     with env.wp.ScopedDevice(str(env.device)):
         env.mjw.forward(env.m, env.d)
 
@@ -302,6 +304,7 @@ def train_task_gpu(
     ent_coef: float,
     sde_sample_freq: int,
     early_stop_streak: int,
+    reset_sampler: str,
     seed: int,
     device: str,
 ) -> dict[str, Any]:
@@ -315,7 +318,8 @@ def train_task_gpu(
     policy = OmniResetGSDEPolicy(env.actor_obs_dim, env.critic_obs_dim, env.action_dim).to(device)
     optimizer = torch.optim.Adam(policy.parameters(), lr=lr, eps=1e-5)
 
-    meta = {"task": task, "algorithm": "OmniReset-MJWarp-PPO-gSDE (arXiv:2603.15789v3)", "hz": 30}
+    train_reset_mode = "frontier" if reset_sampler == "frontier" else "omnireset"
+    meta = {"task": task, "algorithm": f"OmniReset-MJWarp-PPO-gSDE-{reset_sampler} (arXiv:2603.15789v3)", "hz": 30}
     save_policy_checkpoint(save_dir / "untrained_model.pt", policy, meta)
 
     # Pre-allocate GPU rollout buffers
@@ -330,7 +334,7 @@ def train_task_gpu(
     buf_mean = torch.zeros((T, N, env.action_dim), dtype=torch.float32, device=device)
     buf_std = torch.zeros((T, N, env.action_dim), dtype=torch.float32, device=device)
 
-    actor_obs, critic_obs = env.reset_envs(mode="omnireset", stagger_steps=True)
+    actor_obs, critic_obs = env.reset_envs(mode=train_reset_mode, stagger_steps=True)
     sde_eps = policy.sample_sde_weights(N, torch.device(device))
 
     best_score = -1e9
@@ -369,7 +373,7 @@ def train_task_gpu(
                 buf_mean[t] = mean
                 buf_std[t] = std
 
-                actor_obs, critic_obs, rew, dones, _info = env.step(act, auto_reset_mode="omnireset")
+                actor_obs, critic_obs, rew, dones, _info = env.step(act, auto_reset_mode=train_reset_mode)
                 buf_rews[t] = rew
                 buf_dones[t] = dones.float()
                 if dones.any():
@@ -460,10 +464,11 @@ def train_task_gpu(
             fs = ev["family_success"]
             mean_std = float(buf_std.mean().item())
             tag = " *BEST*" if improved else ""
+            fr_str = f" fr={env.frontier_idx:2d}/{env.n_frontier_slices-1}({100*env.slice_ema[env.frontier_idx]:3.0f}%)" if reset_sampler == "frontier" else ""
             print(
                 f"[{task:12s}] upd={upd:4d} steps={steps:9,d} ({elapsed_m:4.1f}m, {fps:6.0f} sps) | "
                 f"START(nom/broad)={100*ev['eval_start_nom']:5.1f}%/{100*ev['eval_start_broad']:5.1f}% | "
-                f"D[no={100*fs['near_object']:4.0f}% grp={100*fs['grasp']:4.0f}% ng={100*fs['near_goal']:4.0f}%] | "
+                f"D[no={100*fs['near_object']:4.0f}% grp={100*fs['grasp']:4.0f}% ng={100*fs['near_goal']:4.0f}%]{fr_str} | "
                 f"t={ev['eval_steps_nom']:4.1f} std={mean_std:.2f} lr={cur_lr:.1e} exp={100*ev['eval_exploit_rate']:3.0f}%{tag}",
                 flush=True,
             )
@@ -561,6 +566,7 @@ def main() -> None:
     parser.add_argument("--ent-coef", type=float, default=0.0)
     parser.add_argument("--sde-sample-freq", type=int, default=4)
     parser.add_argument("--early-stop-streak", type=int, default=2)
+    parser.add_argument("--reset-sampler", type=str, default="uniform", choices=["uniform", "frontier"])
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--device", type=str, default="cuda:0")
     parser.add_argument("--out-dir", type=Path, default=REPO_ROOT / "results" / "omnireset_checkpoints")
@@ -585,6 +591,7 @@ def main() -> None:
             ent_coef=args.ent_coef,
             sde_sample_freq=args.sde_sample_freq,
             early_stop_streak=args.early_stop_streak,
+            reset_sampler=args.reset_sampler,
             seed=args.seed,
             device=args.device,
         )

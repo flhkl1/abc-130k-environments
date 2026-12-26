@@ -251,6 +251,7 @@ class OmniResetSnapshot:
     target_14d: np.ndarray
     ever_lifted: bool
     init_non_target_mug_pos: dict[str, np.ndarray]
+    progress_frac: float = 0.0
 
 
 # Offline kinematic generator used ONLY once to seed collision-free interaction states
@@ -807,6 +808,7 @@ class OmniResetEnv(gym.Env):
                     target_14d=tgt14,
                     ever_lifted=bool(el or (fam == "near_goal")),
                     init_non_target_mug_pos={k: v.copy() for k, v in self._init_mug_ref.items()},
+                    progress_frac=float(t) / float(max(1, succ_step - 1)),
                 )
                 bank[fam].append(snap)
 
@@ -865,6 +867,7 @@ class OmniResetEnv(gym.Env):
                     target_14d=arm_q,
                     ever_lifted=src.ever_lifted,
                     init_non_target_mug_pos={k: v.copy() for k, v in self._init_mug_ref.items()},
+                    progress_frac=src.progress_frac,
                 )
             )
 
